@@ -1042,7 +1042,8 @@ pub fn hover_markdown_style(window: &Window, cx: &App) -> MarkdownStyle {
     MarkdownStyle {
         base_text_style,
         code_block: StyleRefinement::default()
-            .my(rems(1.))
+            // Relapse IDE: closer to its help.
+            .my(rems(0.4))
             .font_buffer(cx)
             .font_features(buffer_font_features.clone())
             .font_weight(buffer_font_weight),

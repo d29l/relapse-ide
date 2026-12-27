@@ -6,7 +6,7 @@ use std::{collections::HashSet, ops::Range, rc::Rc, sync::Arc, time::Duration};
 
 use editor::{CompletionProvider, Editor, SemanticsProvider};
 use futures::FutureExt as _;
-use gpui::{App, Context, Entity, Task, Window, prelude::*};
+use gpui::{App, BackgroundExecutor, Context, Entity, Task, Window, prelude::*};
 use language::{
     Buffer, BufferRow, BufferSnapshot, CodeLabel, HighlightId, PointUtf16, ToOffset as _,
     ToPointUtf16 as _,
@@ -20,6 +20,8 @@ use serde_json::Value;
 
 use crate::{
     chain::{self, Context as Typed},
+    classes::CLASSES,
+    look::{self, Paint},
     luau_lsp::{Look, LuauLsp, completion_params},
     problems,
 };
@@ -66,6 +68,75 @@ fn path(typed: &Typed, snapshot: &BufferSnapshot, line_start: usize) -> Option<V
     chain::live_path(&chain::expand(receiver.clone(), &above))
 }
 
+/// What something in the list is: its icon and colour.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Function,
+    Property,
+    Event,
+    /// In the running game.
+    Object,
+    Variable,
+    Library,
+    Class,
+    Enum,
+    Keyword,
+}
+
+impl Kind {
+    fn of(item: &CompletionItem, typed: &Typed) -> Self {
+        let detail = item.detail.as_deref().unwrap_or_default();
+        match item.kind {
+            Some(CompletionItemKind::KEYWORD) => Self::Keyword,
+            Some(CompletionItemKind::FUNCTION | CompletionItemKind::METHOD) => Self::Function,
+            Some(CompletionItemKind::EVENT) => Self::Event,
+            _ if matches!(typed, Typed::Member { receiver, .. } if receiver.is_enum()) => {
+                Self::Enum
+            }
+            Some(CompletionItemKind::VARIABLE)
+                if detail.starts_with(['{', '(']) || detail.contains("typeof(") =>
+            {
+                Self::Library
+            }
+            Some(CompletionItemKind::VARIABLE) if detail.contains(" where ") => Self::Library,
+            Some(CompletionItemKind::VARIABLE) => Self::Variable,
+            Some(
+                CompletionItemKind::CONSTANT
+                | CompletionItemKind::CLASS
+                | CompletionItemKind::INTERFACE,
+            ) => Self::Class,
+            _ => Self::Property,
+        }
+    }
+
+    fn look(self) -> (&'static str, Paint) {
+        match self {
+            Self::Function => ("function-variant", look::FUNCTION),
+            Self::Property => ("tag-outline", look::PROPERTY),
+            Self::Event => ("lightning-bolt-outline", look::EVENT),
+            Self::Object => ("cube-outline", look::OBJECT),
+            Self::Variable => ("variable", look::PROPERTY),
+            Self::Library => ("code-braces", look::EVENT),
+            Self::Class => ("shape-outline", look::TYPE),
+            Self::Enum => ("format-list-bulleted-type", look::TYPE),
+            Self::Keyword => ("code-tags", look::ACCENT),
+        }
+    }
+}
+
+async fn wait_for(look: Look, executor: &BackgroundExecutor) -> Option<Value> {
+    match look {
+        Look::Known(answer) => answer,
+        Look::Asked(asked) => {
+            let mut late = executor.timer(WAIT_FOR_GAME).fuse();
+            futures::select_biased! {
+                answer = asked.fuse() => answer,
+                _ = late => None,
+            }
+        }
+    }
+}
+
 struct Build {
     snapshot: BufferSnapshot,
     at: usize,
@@ -82,11 +153,11 @@ impl Build {
         }
     }
 
-    fn style(&self, kind: CompletionItemKind) -> Option<HighlightId> {
+    /// Only keywords are coloured as in the code: for the rest the icon has the colour.
+    fn style(&self, kind: Kind) -> Option<HighlightId> {
         let name = match kind {
-            CompletionItemKind::KEYWORD => "keyword",
-            CompletionItemKind::FUNCTION | CompletionItemKind::METHOD => "function",
-            _ => "property",
+            Kind::Keyword => "keyword",
+            _ => "variable",
         };
         self.snapshot
             .language()?
@@ -98,10 +169,11 @@ impl Build {
         &self,
         mut item: CompletionItem,
         mut range: Range<usize>,
+        kind: Kind,
         note: &str,
+        signature: Option<String>,
     ) -> Completion {
         let after_dot = matches!(self.typed, Typed::Member { colon: false, .. });
-        let kind = item.kind.unwrap_or(CompletionItemKind::TEXT);
         let mut new_text = item.insert_text.clone().unwrap_or(item.label.clone());
         let mut snippet = item.insert_text_format == Some(InsertTextFormat::SNIPPET);
         if is_callback(&item.label) {
@@ -130,12 +202,14 @@ impl Build {
             .into_iter()
             .collect();
         let label = CodeLabel::new(format!("{}{note}", item.label), 0..item.label.len(), runs);
-        let documentation = match &item.documentation {
-            Some(lsp::Documentation::MarkupContent(text)) if !text.value.trim().is_empty() => Some(
-                CompletionDocumentation::MultiLineMarkdown(text.value.clone().into()),
-            ),
-            _ => None,
+        let help = match &item.documentation {
+            Some(lsp::Documentation::MarkupContent(text)) => text.value.trim(),
+            _ => "",
         };
+        let text = with_help(signature.as_deref(), help);
+        let documentation =
+            (!text.is_empty()).then(|| CompletionDocumentation::MultiLineMarkdown(text.into()));
+        let (icon, paint) = kind.look();
         let format = if snippet {
             InsertTextFormat::SNIPPET
         } else {
@@ -157,8 +231,8 @@ impl Build {
                 lsp_defaults: None,
                 resolved: true,
             },
-            icon_path: None,
-            icon_color: None,
+            icon_path: Some(format!("{}{icon}.svg", crate::assets::ICONS).into()),
+            icon_color: Some(look::color(paint)),
             match_start: Some(self.snapshot.anchor_before(self.at - self.partial().len())),
             snippet_deduplication_key: None,
             insert_text_mode: None,
@@ -185,7 +259,7 @@ impl Build {
             sort_text: Some("!".into()),
             ..Default::default()
         };
-        self.completion(item, range, &format!("  {class}"))
+        self.completion(item, range, Kind::Object, &format!("\t{class}"), None)
     }
 
     fn all(self, found: Vec<CompletionItem>, game: Option<Value>) -> Vec<CompletionResponse> {
@@ -206,13 +280,22 @@ impl Build {
                 }
             }
         }
+        // Whose members these are, for the help beside the list.
+        let class = matches!(self.typed, Typed::Member { .. })
+            .then(|| {
+                let labels = found.iter().map(|item| item.label.as_str()).collect();
+                CLASSES.with_members(&labels, colon)
+            })
+            .flatten();
         for item in found {
             // Children come first, but not in place of a property with that name.
             if !names.insert(item.label.clone()) {
                 continue;
             }
-            let note = note(&item);
-            completions.push(self.completion(item, start..self.at, &note));
+            let kind = Kind::of(&item, &self.typed);
+            let note = note(&item, kind);
+            let signature = self.signature(&item, kind, class);
+            completions.push(self.completion(item, start..self.at, kind, &note, signature));
         }
         vec![CompletionResponse {
             completions,
@@ -222,18 +305,109 @@ impl Build {
     }
 }
 
-/// What follows the name in the list: a function's arguments, or a short type.
-fn note(item: &CompletionItem) -> String {
-    let details = item.label_details.as_ref();
-    if let Some(arguments) = details.and_then(|details| details.detail.clone()) {
-        return arguments;
+/// What follows the name in the list: a function's arguments, and after a tab a short type.
+fn note(item: &CompletionItem, kind: Kind) -> String {
+    let detail = item.detail.as_deref().unwrap_or_default();
+    let (arguments, kind) = match kind {
+        Kind::Function => {
+            let names = item.label_details.as_ref().and_then(|it| it.detail.clone());
+            let returns = split_function(detail).map_or("", |(_, _, returns)| returns);
+            (names.unwrap_or_else(|| "(...)".into()), returns)
+        }
+        Kind::Property | Kind::Event | Kind::Variable => (String::new(), detail),
+        _ => (String::new(), ""),
+    };
+    let short = kind.len() <= 24 && !kind.contains('\n') && !kind.starts_with(['(', '<']);
+    let kind = match kind {
+        // Nothing, or nothing known.
+        "()" | "nil" | "any" | "unknown" => return arguments,
+        kind if short => kind,
+        kind if kind.starts_with("RBXScriptSignal") => "RBXScriptSignal",
+        _ => return arguments,
+    };
+    format!("{arguments}\t{kind}")
+}
+
+/// `<F>(F, F) -> F` as `<F>`, the text after the first parenthesis, and what it returns.
+fn split_function(kind: &str) -> Option<(&str, &str, &str)> {
+    let kind = kind.strip_prefix("@checked ").unwrap_or(kind);
+    let (generics, rest) = kind.split_once('(')?;
+    // Several ways to call it.
+    if !(generics.is_empty() || generics.starts_with('<'))
+        || kind.starts_with("((") && kind.contains(") & (")
+    {
+        return None;
     }
-    match (item.kind, &item.detail) {
-        // A service or class in quotes.
-        (Some(CompletionItemKind::CONSTANT), _) => String::new(),
-        (Some(CompletionItemKind::FUNCTION | CompletionItemKind::METHOD), _) => "(...)".into(),
-        (_, Some(kind)) if kind.len() <= 32 && !kind.contains('\n') => format!("  {kind}"),
-        _ => String::new(),
+    let mut depth = 0;
+    for (at, letter) in rest.char_indices() {
+        match letter {
+            '(' => depth += 1,
+            ')' if depth == 0 => {
+                return Some((generics, rest, rest[at + 1..].strip_prefix(" -> ")?));
+            }
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The help under a signature, or one of the two.
+fn with_help(signature: Option<&str>, help: &str) -> String {
+    match signature {
+        Some(signature) => format!("```signature\n{signature}\n```\n\n{help}")
+            .trim_end()
+            .to_owned(),
+        None => help.to_owned(),
+    }
+}
+
+impl Build {
+    /// What the help beside the list starts with, if it says more than the list.
+    fn signature(&self, item: &CompletionItem, kind: Kind, class: Option<&str>) -> Option<String> {
+        let name = &item.label;
+        let detail = item.detail.as_deref().unwrap_or_default();
+        let owner = class.and_then(|class| CLASSES.owner(class, name));
+        let receiver = match &self.typed {
+            Typed::Member { receiver, .. } => receiver.last(),
+            _ => None,
+        };
+        match kind {
+            Kind::Function => {
+                let (generics, kinds, returns) = split_function(detail)?;
+                let mut kinds = arguments(kinds);
+                let details = item.label_details.as_ref()?.detail.as_deref()?;
+                let mut names = arguments(details.trim_start_matches('('));
+                let before = if is_method(item) {
+                    if names.first() == Some(&"self") {
+                        names.remove(0);
+                    }
+                    let own = kinds.remove(0);
+                    let own = own.split('<').next().unwrap_or(own);
+                    format!("{}:", owner.map_or(own, |(owner, _)| owner))
+                } else {
+                    receiver.map_or(String::new(), |receiver| format!("{receiver}."))
+                };
+                let together: Vec<_> = if names.len() == kinds.len() {
+                    (names.iter().zip(&kinds))
+                        .map(|(name, kind)| match *name {
+                            name if name.starts_with("...") || name == "_" => (*kind).to_owned(),
+                            name => format!("{name}: {kind}"),
+                        })
+                        .collect()
+                } else {
+                    names.into_iter().map(str::to_owned).collect()
+                };
+                let together = together.join(", ");
+                Some(format!("{before}{name}{generics}({together}): {returns}"))
+            }
+            Kind::Property | Kind::Event => {
+                let (owner, declared) = owner?;
+                Some(format!("{owner}.{name}: {}", declared.unwrap_or(detail)))
+            }
+            Kind::Enum => Some(format!("{detail}.{name}")).filter(|_| receiver != Some("Enum")),
+            _ => None,
+        }
     }
 }
 
@@ -333,14 +507,7 @@ impl CompletionProvider for Suggest {
                 None => Vec::new(),
             };
             let game = match look {
-                Some(Look::Known(answer)) => answer,
-                Some(Look::Asked(asked)) => {
-                    let mut late = cx.background_executor().timer(WAIT_FOR_GAME).fuse();
-                    futures::select_biased! {
-                        answer = asked.fuse() => answer,
-                        _ = late => None,
-                    }
-                }
+                Some(look) => wait_for(look, cx.background_executor()).await,
                 None => None,
             };
             if found.is_empty()
@@ -388,6 +555,108 @@ impl CompletionProvider for Suggest {
     }
 }
 
+/// The word under the mouse, and the one it belongs to: where that ends, for `part.Anchored`.
+struct Under {
+    word: String,
+    owner: Option<PointUtf16>,
+    /// The line up to the end of the word.
+    line: String,
+    line_start: usize,
+}
+
+fn under(snapshot: &BufferSnapshot, at: usize) -> Under {
+    let part = |letter: &char| letter.is_ascii_alphanumeric() || *letter == '_';
+    let before: usize = snapshot.reversed_chars_at(at).take_while(part).count();
+    let after: usize = snapshot.chars_at(at).take_while(part).count();
+    let (start, end) = (at - before, at + after);
+    let mut dot = snapshot.reversed_chars_at(start);
+    let owner = matches!(dot.next(), Some('.' | ':')).then(|| {
+        let space = dot.take_while(|letter| letter.is_whitespace());
+        let space: usize = space.map(char::len_utf8).sum();
+        let last =
+            snapshot.clip_offset((start - 1 - space).saturating_sub(1), language::Bias::Left);
+        snapshot.offset_to_point_utf16(last)
+    });
+    let row = snapshot.offset_to_point_utf16(start).row;
+    let line_start = snapshot.point_utf16_to_offset(PointUtf16::new(row, 0));
+    let from = snapshot.clip_offset(
+        line_start.max(end.saturating_sub(LINE)),
+        language::Bias::Right,
+    );
+    Under {
+        word: snapshot.text_for_range(start..end).collect(),
+        owner,
+        line: snapshot.text_for_range(from..end).collect(),
+        line_start,
+    }
+}
+
+/// luau-lsp's answer in its two parts: the code, and the help below it.
+fn code_and_help(hover: &str) -> Option<(&str, &str)> {
+    let (code, help) = hover.strip_prefix("```luau\n")?.split_once("\n```")?;
+    let help = help.trim_start();
+    Some((code, help.strip_prefix("----------").unwrap_or(help).trim()))
+}
+
+/// The type in `local part: Part`, `type workspace = Workspace` or `Part?`.
+fn type_of(code: &str) -> &str {
+    let kind = (code
+        .strip_prefix("local ")
+        .and_then(|rest| rest.split_once(": ")))
+    .or_else(|| {
+        code.strip_prefix("type ")
+            .and_then(|rest| rest.split_once(" = "))
+    })
+    .map_or(code, |(_, kind)| kind);
+    kind.trim_end_matches('?')
+}
+
+/// A signature from what luau-lsp says about `word`, which may belong to something of type `owner`.
+fn hover_signature(code: &str, word: &str, owner: Option<&str>) -> String {
+    /// A whole library or a big table says nothing in a small box.
+    const LINES: usize = 12;
+    let code = code.replace("@checked ", "");
+    if let Some(function) = code.strip_prefix("function ") {
+        // `Workspace:Clone(Workspace)`: what it's called on isn't an argument.
+        if let Some((head, rest)) = function.split_once('(')
+            && let Some((class, _)) = head.split_once(':')
+            && let Some(first) = arguments(rest).first().copied()
+            && (first == class || first.starts_with("self"))
+        {
+            let rest = rest[first.len()..].trim_start_matches([',', ' ']);
+            return format!("{head}({rest}");
+        }
+        return function.to_owned();
+    }
+    let long = code.lines().count() > LINES;
+    if let Some((name, kind)) = (code.strip_prefix("type ")).and_then(|rest| rest.split_once(" = "))
+    {
+        return if long || kind.starts_with('{') {
+            name.to_owned()
+        } else {
+            format!("{name}: {kind}")
+        };
+    }
+    if code.starts_with("local ") {
+        return match code.split_once(": ") {
+            Some((name, _)) if long => format!("{name}: {{ ... }}"),
+            _ => code,
+        };
+    }
+    if let Some(owner) = owner {
+        if owner == code && owner.starts_with("Enum.") {
+            return format!("{owner}.{word}");
+        }
+        if let Some((class, kind)) = CLASSES.owner(owner, word) {
+            return format!("{class}.{word}: {}", kind.unwrap_or(&code));
+        }
+    }
+    if long {
+        return word.to_owned();
+    }
+    format!("{word}: {code}")
+}
+
 impl SemanticsProvider for Suggest {
     fn hover(
         &self,
@@ -395,29 +664,53 @@ impl SemanticsProvider for Suggest {
         position: text::Anchor,
         cx: &mut App,
     ) -> Option<Task<Option<Vec<project::Hover>>>> {
-        let at = position.to_point_utf16(buffer.read(cx));
-        let language = buffer.read(cx).language().cloned();
-        let asked = self.0.update(cx, |lsp, cx| {
-            let params = |at| lsp::HoverParams {
-                text_document_position_params: at,
-                work_done_progress_params: Default::default(),
+        let snapshot = buffer.read(cx).snapshot();
+        let at = position.to_point_utf16(&snapshot);
+        let under = under(&snapshot, position.to_offset(&snapshot));
+        let language = snapshot.language().cloned();
+        let ask = |at, cx: &mut App| {
+            self.0.update(cx, |lsp, cx| {
+                let params = |at| lsp::HoverParams {
+                    text_document_position_params: at,
+                    work_done_progress_params: Default::default(),
+                };
+                lsp.ask::<lsp::request::HoverRequest>(buffer, at, params, cx)
+            })
+        };
+        let asked = ask(at, cx)?;
+        let owner = under.owner.and_then(|at| ask(at, cx));
+        let lsp = self.0.downgrade();
+        Some(cx.spawn(async move |cx| {
+            let text = |answer: Option<Option<lsp::Hover>>| match answer??.contents {
+                lsp::HoverContents::Markup(text) => Some(text.value),
+                _ => None,
             };
-            lsp.ask::<lsp::request::HoverRequest>(buffer, at, params, cx)
-        })?;
-        Some(cx.background_spawn(async move {
-            let lsp::HoverContents::Markup(text) = asked.await??.contents else {
-                return None;
+            let found = text(asked.await)?;
+            let owner = match owner {
+                Some(owner) => text(owner.await),
+                None => None,
             };
-            // Nothing is known about it.
-            if matches!(
-                text.value.trim(),
-                "```luau\nany\n```" | "```luau\nunknown\n```"
-            ) {
-                return None;
-            }
+            let (code, help) = code_and_help(&found)?;
+            let text = if matches!(code, "any" | "unknown") {
+                // Only the game knows what `game.Players` is.
+                let typed = chain::analyze(&format!("{}.", under.line));
+                let path = path(&typed, &snapshot, under.line_start)?;
+                let look = lsp.update(cx, |lsp, cx| lsp.look(path, cx)).ok()??;
+                let game = wait_for(look, cx.background_executor()).await?;
+                let class = game["class"].as_str()?;
+                with_help(Some(&format!("{}: {class}", under.word)), help)
+            } else if under.word.is_empty() || under.word.starts_with(|c: char| c.is_ascii_digit())
+            {
+                format!("```luau\n{code}\n```\n\n{help}")
+            } else {
+                let owner = owner.as_deref().and_then(code_and_help);
+                let owner = owner.map(|(code, _)| type_of(code));
+                let owner = owner.filter(|owner| owner.starts_with("Enum.") || CLASSES.has(owner));
+                with_help(Some(&hover_signature(code, &under.word, owner)), help)
+            };
             Some(vec![project::Hover {
                 contents: vec![HoverBlock {
-                    text: text.value.replace("\n----------\n", "\n"),
+                    text,
                     kind: HoverBlockKind::Markdown,
                 }],
                 range: None,
@@ -567,6 +860,87 @@ fn shorten(signature: &mut lsp::SignatureInformation, label: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signatures() {
+        for (text, expected) in [
+            (
+                "BasePart.Anchored: boolean",
+                "BasePart=type Anchored=property boolean=type",
+            ),
+            (
+                "Instance:FindFirstChild(name: string, deep: boolean?): Instance?",
+                "Instance=type FindFirstChild=function string=type boolean=type Instance=type",
+            ),
+            (
+                "hookfunction<F>(original: F): F",
+                "hookfunction=function F=type F=type F=type",
+            ),
+            ("local p: Part", "local=keyword p=property Part=type"),
+            ("(a: number) -> ()", "number=type"),
+        ] {
+            let found: Vec<_> = markdown::signature::parts(text, true)
+                .into_iter()
+                .map(|(range, name)| {
+                    format!("{}={}", &text[range], name.trim_start_matches("popup."))
+                })
+                .collect();
+            assert_eq!(found.join(" "), expected);
+        }
+    }
+
+    #[test]
+    fn hovers() {
+        for (code, word, owner, expected) in [
+            (
+                "boolean",
+                "Anchored",
+                Some("Part"),
+                "BasePart.Anchored: boolean",
+            ),
+            ("boolean", "Anchored", None, "Anchored: boolean"),
+            (
+                "Enum.Material",
+                "Plastic",
+                Some("Enum.Material"),
+                "Enum.Material.Plastic",
+            ),
+            (
+                "Enum.Material",
+                "Material",
+                Some("Part"),
+                "BasePart.Material: Enum.Material",
+            ),
+            ("local part: Part", "part", None, "local part: Part"),
+            (
+                "type workspace = Workspace",
+                "workspace",
+                None,
+                "workspace: Workspace",
+            ),
+            ("type math = {\n    abs: number\n}", "math", None, "math"),
+            (
+                "function DataModel:GetService(DataModel, string): Instance",
+                "GetService",
+                Some("DataModel"),
+                "DataModel:GetService(string): Instance",
+            ),
+            (
+                "function math.floor(n: number): number",
+                "floor",
+                None,
+                "math.floor(n: number): number",
+            ),
+            (
+                "function Part:GetMass(Part): number",
+                "GetMass",
+                None,
+                "Part:GetMass(): number",
+            ),
+        ] {
+            assert_eq!(hover_signature(code, word, owner), expected);
+        }
+    }
 
     #[test]
     fn methods() {

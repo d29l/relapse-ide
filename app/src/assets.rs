@@ -14,12 +14,17 @@ struct Own;
 pub struct Assets;
 
 const PREFIX: &str = "ide/";
+/// Our icons, for parts copied from Zed: those only take paths that start with `icons/`.
+pub const ICONS: &str = "icons/ide/";
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
         match path.strip_prefix(PREFIX) {
             Some(own) => Ok(Own::get(own).map(|file| file.data)),
-            None => assets::Assets.load(path),
+            None => match path.strip_prefix(ICONS) {
+                Some(icon) => Ok(Own::get(&format!("icons/{icon}")).map(|file| file.data)),
+                None => assets::Assets.load(path),
+            },
         }
     }
 

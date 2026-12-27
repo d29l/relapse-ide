@@ -1089,6 +1089,27 @@ impl CompletionsMenu {
                                 &completion.label.filter_range,
                                 &highlights,
                             );
+                        // Relapse IDE: what follows a tab is its type, at the right.
+                        let (suffix_text, type_text) = match suffix_text.split_once('\t') {
+                            Some((suffix, type_text)) => (suffix, Some(type_text)),
+                            None => (suffix_text, None),
+                        };
+                        let suffix_highlights = suffix_highlights.into_iter().filter_map(
+                            |(range, highlight)| {
+                                let end = range.end.min(suffix_text.len());
+                                (range.start < end).then_some((range.start..end, highlight))
+                            },
+                        );
+                        let type_label = type_text.filter(|text| !text.is_empty()).map(|text| {
+                            let type_style = gpui::TextStyle {
+                                color: cx.theme().colors().text_muted,
+                                ..style.text.clone()
+                            };
+                            StyledText::new(text.to_string()).with_default_highlights(
+                                &type_style,
+                                markdown::signature::type_highlights(text, &style.syntax),
+                            )
+                        });
                         let main_label = StyledText::new(main_text.to_string())
                             .with_default_highlights(&style.text, main_highlights);
 
@@ -1200,6 +1221,7 @@ impl CompletionsMenu {
                                     .child(
                                         h_flex()
                                             .flex_grow_1()
+                                            .min_w_0()
                                             .when(left_aligned_suffix, |this| this.justify_start())
                                             .when(right_aligned_suffix, |this| {
                                                 this.justify_between()
@@ -1212,6 +1234,15 @@ impl CompletionsMenu {
                                             )
                                             .when_some(suffix_label, |this, suffix| {
                                                 this.child(div().truncate().child(suffix))
+                                            })
+                                            .when_some(type_label, |this, type_label| {
+                                                this.child(
+                                                    div()
+                                                        .ml_auto()
+                                                        .pl_4()
+                                                        .flex_none()
+                                                        .child(type_label),
+                                                )
                                             }),
                                     )
                                     .when_some(documentation_label, |this, doc| {

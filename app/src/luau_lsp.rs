@@ -50,6 +50,11 @@ const FRESH: Duration = Duration::from_millis(2500);
 #[folder = "languages/roblox"]
 struct Rules;
 
+pub fn rules(name: &str) -> String {
+    let file = Rules::get(name).unwrap_or_else(|| panic!("missing {name}"));
+    String::from_utf8(file.data.into_owned()).expect("the rules are UTF-8")
+}
+
 struct Document {
     buffer: WeakEntity<Buffer>,
     uri: Uri,

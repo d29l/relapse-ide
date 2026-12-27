@@ -202,8 +202,6 @@ impl Editor {
         else {
             return;
         };
-        let language = self.language_at(position, cx);
-
         let signature_help_delay_ms = if use_delay {
             EditorSettings::get_global(cx).hover_popover_delay.0
         } else {
@@ -239,20 +237,13 @@ impl Editor {
                             return;
                         };
 
-                        if let Some(language) = language {
-                            for signature in &mut signature_help.signatures {
-                                let highlights = language
-                                    .highlight_text(
-                                        signature.label.as_str(),
-                                        0..signature.label.len(),
-                                    )
-                                    .flat_map(|(range, highlight_id)| {
-                                        Some((range, *cx.theme().syntax().get(highlight_id)?))
-                                    });
-                                signature.highlights =
-                                    combine_highlights(signature.highlights.clone(), highlights)
-                                        .collect();
-                            }
+                        // Relapse IDE: coloured as in the other popups.
+                        for signature in &mut signature_help.signatures {
+                            let highlights =
+                                markdown::signature::highlights(&signature.label, cx.theme().syntax());
+                            signature.highlights =
+                                combine_highlights(signature.highlights.clone(), highlights)
+                                    .collect();
                         }
                         let settings = ThemeSettings::get_global(cx);
                         let style = TextStyle {

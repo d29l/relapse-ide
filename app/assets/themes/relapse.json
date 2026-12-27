@@ -224,6 +224,15 @@
      },
      "punctuation.special": {
       "color": "#d95c74"
+     },
+     "popup.type": {
+      "color": "#1b7c83"
+     },
+     "popup.function": {
+      "color": "#7b4fc4"
+     },
+     "popup.property": {
+      "color": "#2b6cb0"
      }
     }
    }
@@ -450,6 +459,15 @@
      },
      "punctuation.special": {
       "color": "#e56f87"
+     },
+     "popup.type": {
+      "color": "#6fc3c9"
+     },
+     "popup.function": {
+      "color": "#bb9af0"
+     },
+     "popup.property": {
+      "color": "#82b4ee"
      }
     }
    }

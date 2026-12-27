@@ -4,6 +4,7 @@
 mod accounts;
 mod assets;
 mod chain;
+mod classes;
 mod home;
 mod instance;
 mod join_target;

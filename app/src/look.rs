@@ -58,6 +58,13 @@ pub const KNOB: Paint = paint(0xffffff, 0xffffff);
 pub const ACCENT: Paint = paint(0xd95c74, 0xe56f87);
 pub const ACCENT_LINE: Paint = paint(0xe48c9e, 0x8c4655);
 pub const ACCENT_TINT: Paint = paint(0xfdf1f3, 0x2b1b1f);
+
+/// Kinds of suggestions. The first three are also `popup.*` in the theme.
+pub const TYPE: Paint = paint(0x1b7c83, 0x6fc3c9);
+pub const FUNCTION: Paint = paint(0x7b4fc4, 0xbb9af0);
+pub const PROPERTY: Paint = paint(0x2b6cb0, 0x82b4ee);
+pub const EVENT: Paint = paint(0xb26a00, 0xe0a85c);
+pub const OBJECT: Paint = paint(0x2f8553, 0x7fc796);
 pub const TAB_LINE: Paint = paint(0xe18496, 0xe56f87);
 pub const WARNING: Paint = paint(0xbf8803, 0xd6a13a);
 pub const READY: Paint = paint(0x39b980, 0x45c08a);

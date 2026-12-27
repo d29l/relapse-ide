@@ -88,6 +88,21 @@ pub struct Chain {
     steps: Vec<Step>,
 }
 
+impl Chain {
+    pub fn is_enum(&self) -> bool {
+        self.root == "Enum"
+    }
+
+    /// Its last name, if it ends with one.
+    pub fn last(&self) -> Option<&str> {
+        match self.steps.last() {
+            None => Some(&self.root),
+            Some(Step::Field(name)) => Some(name),
+            Some(_) => None,
+        }
+    }
+}
+
 fn is_punct(t: Option<&Tok>, c: char) -> bool {
     matches!(t, Some(Tok::Punct(p)) if *p == c)
 }

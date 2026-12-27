@@ -4,14 +4,14 @@ fail() { echo "FAIL $*"; shot failed; exit 1; }
 session=$home/.local/state/relapse-ide/session.json
 new_file=62,501
 
-drive click:$new_file wait:200 type:folk key:enter wait:300; shot taken
+drive click:$new_file wait:200 type:folk.lua key:enter wait:300; shot taken
 [ "$(head -c5 "$lib/folk.lua")" = local ] || fail "a new file replaced one with the same name"
 drive key:escape click:$new_file wait:200 type:made key:enter wait:500 'type:print(1)' key:ctrl+s wait:400
-[ "$(cat "$lib/made.lua")" = "print(1)" ] || fail "new file: $(cat "$lib/made.lua")"
+[ "$(cat "$lib/made.luau")" = "print(1)" ] || fail "new file: $(cat "$lib/made.luau")"
 echo "ok   new file, and a taken name is refused"
 
 drive key:ctrl+t wait:300 type:loose wait:200 key:ctrl+s wait:300 type:kept key:enter wait:600
-[ "$(cat "$lib/kept.lua")" = loose ] || fail "saving a new tab"
+[ "$(cat "$lib/kept.luau")" = loose ] || fail "saving a new tab"
 echo "ok   a new tab is saved under a name"
 
 # Killed without a goodbye: unsaved text is on disk within a second or so.
@@ -21,18 +21,18 @@ python3 -I - "$session" <<'P' || fail "tabs after being killed"
 import json, sys
 tabs = json.load(open(sys.argv[1]))["tabs"]
 names = [(tab["path"] or "").rsplit("/")[-1] for tab in tabs]
-assert names == ["etherion.lua", "made.lua", "kept.lua", ""] and tabs[3]["unsaved"] == "unsaved1", (names, tabs[3])
+assert names == ["etherion.lua", "made.luau", "kept.luau", ""] and tabs[3]["unsaved"] == "unsaved1", (names, tabs[3])
 P
 echo "ok   unsaved text survives being killed"
 
 # Unsaved text in a file that another program changes while the app is closed.
 drive key:ctrl+shift+tab wait:300 key:ctrl+end type:mine; stop
-[ "$(cat "$lib/kept.lua")" = loose ] || fail "closing wrote the file"
-echo theirs > "$lib/kept.lua"
+[ "$(cat "$lib/kept.luau")" = loose ] || fail "closing wrote the file"
+echo theirs > "$lib/kept.luau"
 start; drive key:ctrl+s wait:400; shot conflict
-[ "$(cat "$lib/kept.lua")" = theirs ] || fail "an old tab replaced a newer file without asking"
+[ "$(cat "$lib/kept.luau")" = theirs ] || fail "an old tab replaced a newer file without asking"
 drive key:escape wait:200 key:ctrl+s wait:300 key:enter wait:500
-[ "$(cat "$lib/kept.lua")" = loosemine ] || fail "saving mine: $(cat "$lib/kept.lua")"
+[ "$(cat "$lib/kept.luau")" = loosemine ] || fail "saving mine: $(cat "$lib/kept.luau")"
 echo "ok   a file changed meanwhile is never replaced without asking"
 
 # A second start hands its file over.

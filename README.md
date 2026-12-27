@@ -18,6 +18,9 @@ also list the real objects in it, for example after `workspace.`. For that a sma
 game; it only reads names and classes (`crates/relapse-sdk/luau/datamodel.luau`). Settings has a
 switch for each.
 
+Each suggestion shows what it is and its type or class, and the help beside it says which class it
+comes from (`BasePart.Anchored: boolean`). The same shows up under the mouse.
+
 **The function list** opens from the line above the code, which shows the function you are in.
 **Output** can show only warnings or errors, and has a filter box.
 
@@ -53,6 +56,9 @@ cargo build --release
 
 The first build compiles over 800 crates and needs several GB of disk space. Later ones only
 rebuild what changed. On a small machine, `cargo build --release -j3` keeps it usable meanwhile.
+
+`dev/desktop_entry.sh` adds "Relapse IDE" to your app launcher. It opens this build, so building
+again also updates it; `dev/desktop_entry.sh remove` takes it out.
 
 The app needs a graphics card with Vulkan. It lists the scripts in `~/.config/relapse/scripts`
 (Settings can pick another folder).

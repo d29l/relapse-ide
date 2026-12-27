@@ -548,7 +548,7 @@ impl Sidebar {
             if Path::new(&typed).extension().is_some() {
                 typed.clone()
             } else {
-                format!("{typed}.lua")
+                format!("{typed}.luau")
             }
         };
         // `create_new`: a name that is taken is an error, never an overwrite.

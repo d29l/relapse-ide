@@ -8056,6 +8056,7 @@ dependencies = [
  "lsp",
  "luau-syntax",
  "managed_resources",
+ "markdown",
  "menu",
  "multi_buffer",
  "parking_lot",

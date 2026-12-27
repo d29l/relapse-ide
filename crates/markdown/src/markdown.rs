@@ -3,6 +3,7 @@ mod mermaid;
 pub mod parser;
 mod path_range;
 mod selection;
+pub mod signature;
 
 use base64::Engine as _;
 use gpui::EdgesRefinement;
@@ -3101,6 +3102,7 @@ impl Element for MarkdownElement {
 
                                     builder.push_text_style(self.style.code_block.text.to_owned());
                                     builder.push_code_block(language);
+                                    builder.in_signature = matches!(kind, CodeBlockKind::FencedLang(name) if name.as_ref() == signature::LANGUAGE);
                                     builder.push_div(code_block, range, markdown_end);
                                 }
                                 (CodeBlockRenderer::Custom { .. }, _) => {}
@@ -4008,6 +4010,8 @@ struct MarkdownElementBuilder {
     base_text_style: TextStyle,
     text_style_stack: Vec<TextStyleRefinement>,
     code_block_stack: Vec<Option<Arc<Language>>>,
+    /// Relapse IDE: the code block is a signature.
+    in_signature: bool,
     link_depth: usize,
     list_stack: Vec<ListStackEntry>,
     table: TableState,
@@ -4129,6 +4133,7 @@ impl MarkdownElementBuilder {
             base_text_style,
             text_style_stack: Vec::new(),
             code_block_stack: Vec::new(),
+            in_signature: false,
             link_depth: 0,
             list_stack: Vec::new(),
             table: TableState::default(),
@@ -4370,6 +4375,7 @@ impl MarkdownElementBuilder {
 
     fn pop_code_block(&mut self) {
         self.code_block_stack.pop();
+        self.in_signature = false;
     }
 
     fn push_link(&mut self, destination_url: SharedString, source_range: Range<usize>) {
@@ -4435,7 +4441,26 @@ impl MarkdownElementBuilder {
         // Compute the base text style once
         let text_style = self.text_style();
 
-        if let Some(language) = self.code_block_stack.last().and_then(Option::as_ref)
+        if self.in_signature {
+            let runs = signature::highlights(text, &self.syntax_theme);
+            let mut offset = 0;
+            for (range, highlight) in runs {
+                if range.start > offset {
+                    self.pending_line
+                        .runs
+                        .push(text_style.to_run(range.start - offset));
+                }
+                offset = range.end;
+                self.pending_line
+                    .runs
+                    .push(text_style.clone().highlight(highlight).to_run(range.len()));
+            }
+            if offset < text.len() {
+                self.pending_line
+                    .runs
+                    .push(text_style.to_run(text.len() - offset));
+            }
+        } else if let Some(language) = self.code_block_stack.last().and_then(Option::as_ref)
             && let Some(resolved) = highlights
         {
             let runs = if resolved.is_current() {

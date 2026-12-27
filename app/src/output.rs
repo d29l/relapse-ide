@@ -111,7 +111,7 @@ impl Output {
         let line = &self.lines[index];
         div()
             .w_full()
-            .text_size(px(11.5))
+            .text_size(px(11.))
             .line_height(px(17.))
             .text_color(color(line.color))
             .child(line.text.clone())
@@ -142,8 +142,8 @@ impl Output {
             .rounded(px(4.))
             .cursor_pointer()
             .hover(|style| style.bg(color(ROW_HOVER)))
-            .child(icon(icon_name, 13., hex))
-            .child(label(problem.text.clone(), 11.5, NORMAL).truncate())
+            .child(icon(icon_name, 14., hex))
+            .child(label(problem.text.clone(), 11., NORMAL).truncate())
             .child(label(
                 format!(
                     "{}:{}:{}",
@@ -151,7 +151,7 @@ impl Output {
                     problem.at.row + 1,
                     problem.at.column + 1
                 ),
-                11.,
+                10.5,
                 QUIET,
             ))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -214,11 +214,11 @@ impl Output {
             .cursor_pointer()
             .when(active, |tab| tab.border_x_1().bg(color(RAISED)))
             .when(!active, |tab| tab.hover(|style| style.bg(color(ROW_HOVER))))
-            .child(icon(icon_name, 13., if active { STRONG } else { QUIET }))
+            .child(icon(icon_name, 14., if active { STRONG } else { QUIET }))
             .child(space(px(7.)))
-            .child(label(name, 12., strong))
+            .child(label(name, 11., strong))
             .child(space(px(6.)))
-            .child(label(count, 11., QUIET))
+            .child(label(count, 10.5, QUIET))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.show(page, cx);
                 cx.emit(Shown);
@@ -248,7 +248,7 @@ impl Render for Output {
                     self.list.clone(),
                     cx.processor(|this, index: usize, _, cx| this.output_row(index, cx)),
                 ),
-                12.,
+                11.,
             ),
         };
         div()
@@ -283,8 +283,8 @@ impl Render for Output {
                                 .bg(color(RAISED))
                                 .cursor_pointer()
                                 .hover(|style| style.bg(color(HOVER)))
-                                .child(icon("notification-clear-all", 13., NORMAL))
-                                .child(semibold("Clear", 11.5, NORMAL))
+                                .child(icon("notification-clear-all", 14., NORMAL))
+                                .child(semibold("Clear", 11., NORMAL))
                                 .on_click(cx.listener(|this, _, _, cx| this.clear(cx))),
                         )
                     }),
@@ -294,7 +294,7 @@ impl Render for Output {
                     .flex_1()
                     .px(px(12.))
                     .pt(px(8.))
-                    .child(label(text, 11.5, QUIET)),
+                    .child(label(text, 11., QUIET)),
                 None => div()
                     .flex_1()
                     .min_h_0()

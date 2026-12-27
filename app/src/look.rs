@@ -13,7 +13,7 @@ use gpui::{
     Window, div, prelude::*, px, relative, rgb, svg,
 };
 
-pub const UI_FONT: &str = "Relapse Sans";
+pub const UI_FONT: &str = "Open Sans";
 
 /// A colour of the window, in the light and in the dark look.
 #[derive(Clone, Copy)]
@@ -122,8 +122,12 @@ pub fn flat(id: impl Into<ElementId>, icon_name: &str, text: &'static str) -> St
         .rounded(px(6.))
         .cursor_pointer()
         .hover(|style| style.bg(color(HOVER)))
-        .child(icon(icon_name, 13., NORMAL))
-        .child(label(text, 12., NORMAL))
+        .child(icon(
+            icon_name,
+            if icon_name == "puzzle" { 13. } else { 14. },
+            NORMAL,
+        ))
+        .child(label(text, 11., NORMAL))
 }
 
 /// A square button with only an icon.

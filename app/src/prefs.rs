@@ -105,7 +105,8 @@ fn apply(prefs: &Prefs, cx: &mut App) {
         "light": "Relapse Light",
         "dark": "Relapse Dark",
     });
-    settings["buffer_font_size"] = json!(prefs.font_size);
+    // Liberation Mono is as wide at 11.92 as the usual code fonts are at 13.
+    settings["buffer_font_size"] = json!(f64::from(prefs.font_size) * 11.92 / 13.);
     settings["soft_wrap"] = json!(if prefs.word_wrap {
         "editor_width"
     } else {

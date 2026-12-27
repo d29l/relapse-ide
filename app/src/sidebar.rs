@@ -126,7 +126,7 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search = text_field("Search files...", 12., window, cx);
+        let search = text_field("Search files...", 11., window, cx);
         let events = vec![
             cx.subscribe(&project, |this, _, event, cx| {
                 if matches!(event, project::Event::WorktreeUpdatedEntries(id, _)
@@ -463,7 +463,7 @@ impl Sidebar {
             Purpose::File(_) => "File name",
             Purpose::SaveAs { .. } => "Save as...",
         };
-        let field = text_field(hint, 12., window, cx);
+        let field = text_field(hint, 11., window, cx);
         if let Purpose::Rename(path) = &purpose {
             let name = file_name(path);
             // Selects the part before the ending.
@@ -784,15 +784,15 @@ impl Sidebar {
                     .cursor_pointer()
                     .when(picked, |row| row.bg(color(HOVER)))
                     .hover(|style| style.bg(color(if picked { HOVER } else { ROW_HOVER })))
-                    .child(icon(icon_name, 12., hex))
+                    .child(icon(icon_name, 14., hex))
                     .child(
-                        label(row.name.clone(), 12., NORMAL)
+                        label(row.name.clone(), 11., NORMAL)
                             .truncate()
                             .when(folder, |name| name.font_weight(FontWeight::SEMIBOLD)),
                     )
                     .when(!row.place.is_empty(), |line| {
                         line.child(
-                            label(row.place.clone(), 10., QUIET)
+                            label(row.place.clone(), 9.5, QUIET)
                                 .flex_1()
                                 .min_w_0()
                                 .truncate(),
@@ -855,7 +855,7 @@ impl Sidebar {
                         } else {
                             "code-tags"
                         },
-                        12.,
+                        11.,
                         QUIET,
                     ))
                     .children(
@@ -863,7 +863,7 @@ impl Sidebar {
                     ),
             )
             .children(error.map(|error| {
-                label(error, 10.5, ACCENT)
+                label(error, 10., ACCENT)
                     .whitespace_normal()
                     .px(px(8.))
                     .py(px(3.))
@@ -911,20 +911,20 @@ impl Sidebar {
                     } else {
                         "Add to favourites"
                     }))
-                    .when(favourite, |star| star.child(icon("star", 12., ACCENT)))
+                    .when(favourite, |star| star.child(icon("star", 13., ACCENT)))
                     .when(!favourite, |star| {
                         star.child(
                             div()
                                 .absolute()
                                 .group_hover(id.clone(), |style| style.invisible())
-                                .child(icon("code-tags", 12., QUIET)),
+                                .child(icon("code-tags", 14., QUIET)),
                         )
                         .child(
                             div()
                                 .absolute()
                                 .invisible()
                                 .group_hover(id, |style| style.visible())
-                                .child(icon("star", 12., HANDLE)),
+                                .child(icon("star", 13., HANDLE)),
                         )
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -936,8 +936,11 @@ impl Sidebar {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(semibold(file_name(path), 12., NORMAL).truncate())
-                    .child(label(shown.to_string_lossy().into_owned(), 10., QUIET).truncate()),
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(semibold(file_name(path), 11., NORMAL).truncate())
+                    .child(label(shown.to_string_lossy().into_owned(), 9.5, QUIET).truncate()),
             )
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(SidebarEvent::Open(opens.clone()))))
             .on_mouse_down(
@@ -977,7 +980,7 @@ impl Sidebar {
             .bg(color(RAISED))
             .cursor_pointer()
             .hover(|style| style.bg(color(HOVER)))
-            .child(semibold(text, 11.5, NORMAL))
+            .child(semibold(text, 11., NORMAL))
             .on_click(cx.listener(move |this, _, window, cx| {
                 if let Some(root) = this.root(cx) {
                     this.ask_name(purpose(root), window, cx);
@@ -987,7 +990,7 @@ impl Sidebar {
 }
 
 fn heading(text: impl Into<SharedString>) -> impl IntoElement {
-    semibold(text, 10.5, QUIET)
+    label(text, 10., QUIET).font_weight(gpui::FontWeight::BOLD)
 }
 
 fn plugin(id: &'static str, name: &'static str) -> impl IntoElement {
@@ -1007,9 +1010,9 @@ fn plugin(id: &'static str, name: &'static str) -> impl IntoElement {
         .child(space(px(8.)))
         .child(icon("puzzle", 13., QUIET))
         .child(space(px(6.)))
-        .child(semibold(name, 11.5, NORMAL))
+        .child(semibold(name, 11., NORMAL))
         .child(div().flex_1())
-        .child(icon("chevron-down", 13., QUIET))
+        .child(icon("chevron-down", 14., QUIET))
         .tooltip(Tooltip::text(NOT_YET))
 }
 
@@ -1047,7 +1050,7 @@ impl Render for Sidebar {
                 .border_color(color(OUTLINE))
                 .bg(color(EDITOR))
                 .cursor_text()
-                .child(icon("magnify", 13., QUIET))
+                .child(icon("magnify", 15., QUIET))
                 .child(div().flex_1().min_w_0().child(self.search.clone()))
                 .when(self.searching, |search| {
                     search.child(
@@ -1127,7 +1130,7 @@ impl Render for Sidebar {
                     .children(recents)
                     .when(empty, |recents| {
                         recents.child(
-                            label("Files you open show up here.", 11.5, QUIET)
+                            label("Files you open show up here.", 11., QUIET)
                                 .pt(px(4.))
                                 .pl(px(13.)),
                         )
@@ -1171,7 +1174,7 @@ impl Render for Sidebar {
                     .pt(px(4.))
                     .pl(px(12.))
                     .pr(px(11.))
-                    .child(semibold(folder_name, 10.5, QUIET))
+                    .child(heading(folder_name))
                     .child(
                         icon_button("open-folder", "folder-outline", 23., 13., QUIET)
                             .tooltip(Tooltip::text("Open in file manager"))

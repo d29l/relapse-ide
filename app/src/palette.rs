@@ -61,7 +61,7 @@ impl Palette {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let field = text_field("Type a command or > quick file...", 13., window, cx);
+        let field = text_field("Type a command or > quick file...", 12.5, window, cx);
         cx.subscribe(&field, |this, _, event: &EditorEvent, cx| match event {
             EditorEvent::BufferEdited => {
                 this.picked = 0;
@@ -163,15 +163,15 @@ impl Palette {
             .gap(px(11.))
             .cursor_pointer()
             .when(index == self.picked, |row| row.bg(color(HOVER)))
-            .child(icon(row.icon, 13., QUIET))
+            .child(icon(row.icon, 14., QUIET))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .child(label(row.title.clone(), 13., STRONG).truncate())
-                    .child(label(row.detail.clone(), 11., QUIET).truncate()),
+                    .child(label(row.title.clone(), 12.5, STRONG).truncate())
+                    .child(label(row.detail.clone(), 10.5, QUIET).truncate()),
             )
             .on_mouse_move(cx.listener(move |this, _, _, cx| {
                 if this.picked != index {
@@ -237,7 +237,7 @@ impl Render for Palette {
                 div()
                     .px(px(17.))
                     .py(px(20.))
-                    .child(label("Nothing found.", 12., QUIET))
+                    .child(label("Nothing found.", 11., QUIET))
                     .into_any_element()
             } else {
                 uniform_list(

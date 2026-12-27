@@ -90,7 +90,7 @@ impl SettingsPage {
                 .when(!picked, |choice| {
                     choice.hover(|style| style.bg(color(HOVER)))
                 })
-                .child(semibold(name, 11.5, if picked { STRONG } else { NORMAL }))
+                .child(semibold(name, 11., if picked { STRONG } else { NORMAL }))
                 .on_click(
                     cx.listener(move |this, _, _, cx| this.change(cx, |prefs| prefs.look = look)),
                 )
@@ -147,7 +147,7 @@ impl SettingsPage {
                     .child(step("smaller", "\u{2212}", -1))
                     .child(div().flex().justify_center().w(px(28.)).child(semibold(
                         size.to_string(),
-                        12.,
+                        11.,
                         STRONG,
                     )))
                     .child(step("bigger", "+", 1)),
@@ -172,7 +172,7 @@ impl SettingsPage {
                 .bg(color(RAISED))
                 .cursor_pointer()
                 .hover(|style| style.bg(color(HOVER)))
-                .child(semibold(text, 11.5, NORMAL))
+                .child(semibold(text, 11., NORMAL))
         };
         row(
             "Scripts folder",
@@ -227,8 +227,8 @@ fn row(name: &'static str, hint: impl Into<gpui::SharedString>) -> gpui::Div {
             div()
                 .flex_1()
                 .min_w_0()
-                .child(semibold(name, 12.5, STRONG))
-                .child(label(hint, 11.5, QUIET).truncate()),
+                .child(semibold(name, 12., STRONG))
+                .child(label(hint, 11., QUIET).truncate()),
         )
 }
 
@@ -236,7 +236,7 @@ fn title(text: &'static str) -> impl IntoElement {
     div()
         .pt(px(26.))
         .pb(px(4.))
-        .child(semibold(text, 10.5, QUIET))
+        .child(semibold(text, 10., QUIET))
 }
 
 impl Render for SettingsPage {

@@ -271,7 +271,7 @@ impl Render for TabGhost {
             .border_color(color(OUTLINE))
             .bg(color(RAISED))
             .font_family(UI_FONT)
-            .child(label(self.0.clone(), 12., STRONG))
+            .child(label(self.0.clone(), 11., STRONG))
     }
 }
 
@@ -1171,7 +1171,7 @@ impl Shell {
         if self.panes.len() <= pane {
             return;
         }
-        let field = text_field("Line, or line:column", 12., window, cx);
+        let field = text_field("Line, or line:column", 11., window, cx);
         let events = cx.subscribe(&field, |this, _, event: &EditorEvent, cx| {
             if matches!(event, EditorEvent::Blurred) {
                 this.line_box = None;
@@ -1591,7 +1591,7 @@ impl Shell {
 
     fn title_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let window_button = |id: &'static str, icon_name: &str| {
-            icon_button(id, icon_name, 34., 13., NORMAL)
+            icon_button(id, icon_name, 34., 14., NORMAL)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         };
         div()
@@ -1633,7 +1633,7 @@ impl Shell {
                                 ".",
                                 env!("CARGO_PKG_VERSION_MINOR")
                             ),
-                            11.,
+                            10.5,
                             ACCENT,
                         )
                         .font_weight(gpui::FontWeight::BOLD),
@@ -1649,7 +1649,7 @@ impl Shell {
                             .mr(px(8.))
                             .rounded(px(3.))
                             .bg(color(TICK))
-                            .child(label("BETA", 9.5, QUIET).font_weight(gpui::FontWeight::BOLD)),
+                            .child(label("BETA", 9., QUIET).font_weight(gpui::FontWeight::BOLD)),
                     ),
             )
             .child(div().flex_1())
@@ -1700,11 +1700,11 @@ impl Shell {
             .gap(px(7.))
             .rounded(px(5.))
             .when(!active, |page| page.hover(|style| style.bg(color(HOVER))))
-            .child(icon(icon_name, 13., hex))
+            .child(icon(icon_name, 14., hex))
             .child(if active {
                 semibold(name, 12.5, hex)
             } else {
-                label(name, 13., hex)
+                label(name, 12.5, hex)
             })
     }
 
@@ -1756,7 +1756,7 @@ impl Shell {
             )
             .child(space(px(4.)))
             .child(
-                icon_button("new-tab", "plus", 24., 15., NORMAL)
+                icon_button("new-tab", "plus", 24., 16., NORMAL)
                     .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
             )
     }
@@ -1800,8 +1800,12 @@ impl Shell {
             .when(shown && !active, |tab| tab.bg(color(RAISED)))
             .when(!shown, |tab| tab.hover(|style| style.bg(color(HOVER))))
             .child(
-                label(name.clone(), 12., if active { STRONG } else { NORMAL })
-                    .when(gone, |name| name.line_through()),
+                if active {
+                    semibold(name.clone(), 11.5, STRONG)
+                } else {
+                    label(name.clone(), 11.5, NORMAL)
+                }
+                .when(gone, |name| name.line_through()),
             )
             .child(
                 div()
@@ -1873,8 +1877,8 @@ impl Shell {
         let file = parts.pop();
         let crumbs = parts.into_iter().flat_map(|part| {
             [
-                label(part, 11., QUIET).into_any_element(),
-                icon("chevron-right", 11., QUIET).into_any_element(),
+                label(part, 10.5, QUIET).into_any_element(),
+                icon("chevron-right", 13., QUIET).into_any_element(),
             ]
         });
         let buffer = tab.buffer.read(cx);
@@ -1914,7 +1918,7 @@ impl Shell {
                     .overflow_hidden()
                     .bg(color(BAR))
                     .children(crumbs)
-                    .children(file.map(|file| label(file, 11., NORMAL)))
+                    .children(file.map(|file| label(file, 10.5, NORMAL)))
                     .child(div().flex_1())
                     .when(!problems.is_empty(), |bar| {
                         let hex = if errors { ACCENT } else { WARNING };
@@ -1931,8 +1935,8 @@ impl Shell {
                                 .rounded(px(4.))
                                 .cursor_pointer()
                                 .hover(|style| style.bg(color(BAR_LINE)))
-                                .child(icon("alert-outline", 12., hex))
-                                .child(label(problems.len().to_string(), 11., hex))
+                                .child(icon("alert-outline", 14., hex))
+                                .child(label(problems.len().to_string(), 10.5, hex))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.output.update(cx, |output, cx| {
                                         output.show(output::Page::Problems, cx)
@@ -1977,11 +1981,11 @@ impl Shell {
                     .px(px(11.))
                     .gap(px(8.))
                     .bg(color(BAR))
-                    .child(label(language, 10.5, QUIET))
+                    .child(label(language, 10., QUIET))
                     .child(tick(11.))
-                    .child(label(encoding, 10.5, QUIET))
+                    .child(label(encoding, 10., QUIET))
                     .child(tick(11.))
-                    .child(label(ending, 10.5, QUIET))
+                    .child(label(ending, 10., QUIET))
                     .child(div().flex_1())
                     .child(
                         div()
@@ -1992,7 +1996,7 @@ impl Shell {
                             .rounded(px(3.))
                             .cursor_pointer()
                             .hover(|style| style.bg(color(BAR_LINE)))
-                            .child(label(position, 10.5, QUIET))
+                            .child(label(position, 10., QUIET))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.ask_line(side, window, cx)
                             }))
@@ -2178,10 +2182,10 @@ impl Shell {
                     .hover(|style| style.bg(color(HOVER)))
                     .child(div().size(px(5.)).rounded_full().bg(color(dot)))
                     .child(space(px(2.)))
-                    .child(semibold(name, 11.5, STRONG))
-                    .child(label(state, 11.5, NORMAL))
+                    .child(semibold(name, 11., STRONG))
+                    .child(label(state, 11., NORMAL))
                     .child(space(px(1.)))
-                    .child(icon("chevron-down", 13., QUIET))
+                    .child(icon("chevron-down", 14., QUIET))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.link.refresh();
                         this.picker_open = !this.picker_open && !this.clients.is_empty();
@@ -2201,7 +2205,7 @@ impl Shell {
                     .rounded_r(px(4.))
                     .cursor_pointer()
                     .hover(|style| style.bg(color(HOVER)))
-                    .child(icon("refresh", 13., NORMAL))
+                    .child(icon("refresh", 14., NORMAL))
                     .on_click(cx.listener(|this, _, _, _| this.link.refresh())),
             )
             .when(self.picker_open && !self.clients.is_empty(), |picker| {
@@ -2233,18 +2237,18 @@ impl Shell {
                     } else {
                         WARNING
                     })))
-                    .child(semibold(client.profile.clone(), 11.5, STRONG))
+                    .child(semibold(client.profile.clone(), 11., STRONG))
                     .child(label(
                         if client.ready {
                             "Ready"
                         } else {
                             "Not in a game yet"
                         },
-                        11.5,
+                        11.,
                         QUIET,
                     ))
                     .child(div().flex_1())
-                    .when(picked, |row| row.child(icon("check", 13., ACCENT)))
+                    .when(picked, |row| row.child(icon("check", 14., ACCENT)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.target = Some(id.clone());
                         this.picker_open = false;
@@ -2324,8 +2328,8 @@ impl Shell {
                     .bg(color(RAISED))
                     .cursor_pointer()
                     .hover(|style| style.bg(color(ACCENT_TINT)))
-                    .child(icon("play", 13., ACCENT))
-                    .child(semibold("Execute", 12., ACCENT))
+                    .child(icon("play", 14., ACCENT))
+                    .child(semibold("Execute", 11., ACCENT))
                     .on_click(cx.listener(|this, _, _, cx| this.execute(cx))),
             )
     }

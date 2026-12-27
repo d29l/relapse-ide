@@ -137,7 +137,7 @@ impl Render for Dialog {
                 .hover(|style| style.bg(color(if main { ACCENT_TINT } else { HOVER })))
                 .child(semibold(
                     text.clone(),
-                    11.5,
+                    11.,
                     if main { ACCENT } else { NORMAL },
                 ))
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(PromptResponse(index))))
@@ -177,11 +177,11 @@ impl Render for Dialog {
                     .border_color(color(OUTLINE))
                     .bg(color(POPUP))
                     .shadow_lg()
-                    .child(semibold(self.message.clone(), 13., STRONG).whitespace_normal())
+                    .child(semibold(self.message.clone(), 12.5, STRONG).whitespace_normal())
                     .children(
                         self.detail
                             .clone()
-                            .map(|detail| label(detail, 12., NORMAL).whitespace_normal()),
+                            .map(|detail| label(detail, 11., NORMAL).whitespace_normal()),
                     )
                     .child(
                         div()

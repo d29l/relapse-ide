@@ -1,15 +1,15 @@
 {
  "theme": "Relapse Light",
- "buffer_font_family": "Relapse Mono",
- "buffer_font_size": 13,
+ "buffer_font_family": "Liberation Mono",
+ "buffer_font_size": 11.92,
  "buffer_font_features": {
   "calt": false
  },
  "buffer_line_height": {
-  "custom": 1.3846153846153846
+  "custom": 1.5100671140939597
  },
- "ui_font_family": "Relapse Sans",
- "ui_font_size": 12,
+ "ui_font_family": "Open Sans",
+ "ui_font_size": 11.5,
  "minimum_contrast_for_highlights": 0,
  "colorize_brackets": true,
  "sticky_scroll": {

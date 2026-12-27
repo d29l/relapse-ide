@@ -19,5 +19,5 @@ What differs from it:
 Not in the official SDK:
 
 - `manage`: whether an account runs, stopping, renaming and removing it
-- `link`: follows all running clients and brings back what scripts print, with `luau/session.luau`
-  from RelapseGtk (GPL-3.0, unchanged)
+- `link`: follows all running clients, brings back what scripts print and tells which server a game
+  is in, with the scripts in `luau/` from RelapseGtk (GPL-3.0, unchanged)

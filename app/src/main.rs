@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Relapse IDE: an editor for Relapse, on code copied from Zed (GPL-3.0-or-later).
 
+mod accounts;
 mod assets;
 mod instance;
+mod join_target;
 mod jump;
 mod look;
 mod luau;

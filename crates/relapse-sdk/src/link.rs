@@ -3,6 +3,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    future::Future,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
@@ -15,12 +16,16 @@ use smol::{
 };
 
 use crate::{
-    Channel, Client, ErrorCode, Result,
+    Channel, Client, Error, ErrorCode, Result,
     discovery::{self, AT_ONCE},
-    main_channel, transport,
+    main_channel,
+    transport::{self, within},
 };
 
 const OUTPUT_CHANNEL: &str = "relapsegtk.session.v2";
+/// Tells which server the game is in, and takes over the game's rconsole functions.
+const CONSOLE_CHANNEL: &str = "relapsegtk.console.v3";
+const CONSOLE_SCRIPT: &str = include_str!("../luau/console.luau");
 const OUTPUT_KEY: &str = "__relapsegtk_session_v2";
 const OUTPUT_SCRIPT: &str = include_str!("../luau/session.luau");
 /// Between tries to get the output back.
@@ -34,6 +39,16 @@ pub struct Running {
     pub profile: String,
     /// In a game that takes scripts.
     pub ready: bool,
+}
+
+/// Where a client is playing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub place: String,
+    /// The server.
+    pub job: String,
+    /// The game's title, if Roblox told it in time.
+    pub name: Option<String>,
 }
 
 #[derive(Debug)]
@@ -56,6 +71,13 @@ enum Message {
         name: String,
         source: String,
     },
+    Run {
+        client: PathBuf,
+        name: &'static str,
+        source: &'static str,
+        answer: Sender<Result<()>>,
+    },
+    Place(PathBuf, Sender<Result<Place>>),
     Scanned(Vec<Client>),
     Main(PathBuf, main_channel::Event),
 }
@@ -101,6 +123,39 @@ impl Link {
         };
         self.messages.try_send(message).ok();
     }
+
+    /// Runs one of our own scripts, without events about it.
+    pub fn run(
+        &self,
+        client: &Path,
+        name: &'static str,
+        source: &'static str,
+    ) -> impl Future<Output = Result<()>> + Send + use<> {
+        let (answer, answered) = bounded(1);
+        let client = client.to_owned();
+        self.messages
+            .try_send(Message::Run {
+                client,
+                name,
+                source,
+                answer,
+            })
+            .ok();
+        async move { answered.recv().await.unwrap_or_else(|_| Err(gone())) }
+    }
+
+    /// Asks a client which server it's in. Takes up to a few seconds.
+    pub fn place(&self, client: &Path) -> impl Future<Output = Result<Place>> + Send + use<> {
+        let (answer, answered) = bounded(1);
+        self.messages
+            .try_send(Message::Place(client.to_owned(), answer))
+            .ok();
+        async move { answered.recv().await.unwrap_or_else(|_| Err(gone())) }
+    }
+}
+
+fn gone() -> Error {
+    Error::new(ErrorCode::Disconnected, "The client is gone.")
 }
 
 type Output = Arc<Mutex<Option<Channel>>>;
@@ -164,6 +219,36 @@ impl State {
                     for id in clients {
                         self.execute(&id, &name, &source);
                     }
+                }
+                Some(Message::Run {
+                    client,
+                    name,
+                    source,
+                    answer,
+                }) => {
+                    let sent = self
+                        .games
+                        .get(&client)
+                        .map(|game| game.client.main().execute(source, name));
+                    smol::spawn(async move {
+                        let result = match sent {
+                            Some(sent) => sent.await,
+                            None => Err(gone()),
+                        };
+                        answer.try_send(result).ok();
+                    })
+                    .detach();
+                }
+                Some(Message::Place(id, answer)) => {
+                    let client = self.games.get(&id).map(|game| game.client.clone());
+                    smol::spawn(async move {
+                        let result = match client {
+                            Some(client) => ask_place(&client).await,
+                            None => Err(gone()),
+                        };
+                        answer.try_send(result).ok();
+                    })
+                    .detach();
                 }
                 Some(Message::Main(id, event)) => self.on_main(id, event),
             }
@@ -292,9 +377,8 @@ impl State {
 
     fn execute(&self, id: &Path, name: &str, source: &str) {
         let Some(game) = self.games.get(id) else {
-            let error = crate::Error::new(ErrorCode::Disconnected, "The client is gone.");
             let profile = crate::client::profile(id).unwrap_or_default();
-            let result = Err(error);
+            let result = Err(gone());
             self.events.try_send(Event::Sent { profile, result }).ok();
             return;
         };
@@ -360,39 +444,88 @@ async fn open_output(
     profile: &str,
     events: &Sender<Event>,
 ) -> Result<(Channel, Receiver<()>)> {
-    client
-        .main()
-        .execute(OUTPUT_SCRIPT, "relapsegtk-session.luau")
+    let (closing, closed) = bounded(1);
+    let (profile, events) = (profile.to_owned(), events.clone());
+    let channel = open_script(
+        client,
+        (OUTPUT_SCRIPT, "relapsegtk-session.luau"),
+        OUTPUT_CHANNEL,
+        move |event| match event {
+            transport::Event::Message(message) => receive(&message, &profile, &events),
+            transport::Event::Closed(_) => {
+                closing.try_send(()).ok();
+            }
+        },
+    )
+    .await?;
+    channel
+        .send(&json!({ "op": "configure", "version": 2, "redirect": true }))
         .await?;
+    Ok((channel, closed))
+}
+
+/// Sends a script and connects to the channel it opens in the game.
+async fn open_script(
+    client: &Client,
+    (source, name): (&str, &str),
+    channel: &str,
+    on_event: impl FnMut(transport::Event) + Clone + Send + 'static,
+) -> Result<Channel> {
+    client.main().execute(source, name).await?;
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let (closing, closed) = bounded(1);
-        let (profile, events) = (profile.to_owned(), events.clone());
         let opened = client
-            .open_channel(
-                OUTPUT_CHANNEL,
-                transport::OPEN_TIMEOUT,
-                move |event| match event {
-                    transport::Event::Message(message) => receive(&message, &profile, &events),
-                    transport::Event::Closed(_) => {
-                        closing.try_send(()).ok();
-                    }
-                },
-            )
+            .open_channel(channel, transport::OPEN_TIMEOUT, on_event.clone())
             .await;
         match opened {
-            Ok(channel) => {
-                channel
-                    .send(&json!({ "op": "configure", "version": 2, "redirect": true }))
-                    .await?;
-                return Ok((channel, closed));
-            }
             // The script hasn't opened its channel yet.
             Err(error) if error.code == ErrorCode::ChannelRejected && Instant::now() < deadline => {
                 Timer::after(Duration::from_millis(250)).await;
             }
-            Err(error) => return Err(error),
+            opened => return opened,
         }
+    }
+}
+
+async fn ask_place(client: &Client) -> Result<Place> {
+    let (tell, told) = unbounded();
+    let _channel = open_script(
+        client,
+        (CONSOLE_SCRIPT, "relapsegtk-console.luau"),
+        CONSOLE_CHANNEL,
+        move |event| {
+            if let transport::Event::Message(message) = event
+                && message["type"] == "place"
+            {
+                tell.try_send(message).ok();
+            }
+        },
+    )
+    .await?;
+    let next = |seconds| {
+        let told = &told;
+        within(Duration::from_secs(seconds), async move {
+            let message = told.recv().await.map_err(|_| gone())?;
+            let text = |key: &str| message[key].as_str().map(str::to_owned);
+            Ok(text("placeId")
+                .zip(text("jobId"))
+                .map(|(place, job)| Place {
+                    place,
+                    job,
+                    name: text("name"),
+                }))
+        })
+    };
+    let place = next(5)
+        .await?
+        .ok_or_else(|| Error::new(ErrorCode::NotReady, "It isn't on a server yet."))?;
+    if place.name.is_some() {
+        return Ok(place);
+    }
+    // The title comes a moment later.
+    match next(3).await {
+        Ok(Some(named)) if named.job == place.job => Ok(named),
+        _ => Ok(place),
     }
 }
 

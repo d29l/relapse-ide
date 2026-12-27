@@ -170,6 +170,16 @@ fn several_with_one_stuck() {
         });
     }
 
+    let place = smol::block_on(test.link.place(&test.id("Alt"))).unwrap();
+    assert_eq!(
+        (place.place.as_str(), place.name.as_deref()),
+        ("42", Some("Game of Alt"))
+    );
+    smol::block_on(test.link.run(&test.id("Alt"), "own", "x()")).unwrap();
+    test.mock_says(|line| line.starts_with("ran Alt own"));
+    let missing = smol::block_on(test.link.place(&test.id("Gone"))).unwrap_err();
+    assert_eq!(missing.code, ErrorCode::Disconnected);
+
     test.link.execute(&[test.id("Stuck")], "b", "x()");
     assert_eq!(test.refused(), ErrorCode::NotReady);
     test.link.execute(&[test.id("Gone")], "b", "x()");

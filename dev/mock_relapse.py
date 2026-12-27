@@ -13,6 +13,7 @@ Received user scripts are printed as `ran <profile> <name> <bytes> <sha256>`.
 import hashlib, json, os, re, socket, struct, sys, threading, time
 
 CHANNEL = "relapsegtk.session.v2"
+CONSOLE = "relapsegtk.console.v3"
 
 
 def send(conn, obj):
@@ -48,7 +49,7 @@ class Client:
         self.wait = float(option[5:]) if option.startswith("wait=") else 0
         self.ready_at = None  # counted from the first connection, however late that is
         self.never = option == "never"
-        self.lose, self.published, self.peers = lose, False, []
+        self.lose, self.published, self.console, self.peers = lose, False, False, []
         self.server = socket.socket(socket.AF_UNIX)
         path = f"{directory}/relapse-{self.name}.sock"
         if os.path.exists(path):
@@ -84,6 +85,12 @@ class Client:
                 if recv(conn).get("op") == "configure":
                     self.peers.append(conn)
                     send(conn, {"type": "configured", "version": 2, "redirect": True})
+        if channel == CONSOLE and self.console:
+            send(conn, {"ok": True, "version": 1, "max_message_bytes": 8388608})
+            place = {"type": "place", "placeId": "42", "jobId": "0da8e4ed-0000-4000-8000-000000000001"}
+            for message in ({"type": "state", "title": "", "visible": False}, place, {**place, "name": f"Game of {self.name}"}):
+                send(conn, message)
+            return recv(conn)
         if channel != "@main":
             return send(conn, {"ok": False, "error": "unknown_channel"})
         send(conn, {"ok": True, "version": 1, "max_message_bytes": 8388608})
@@ -110,6 +117,9 @@ class Client:
         if "RelapseChannel.new" in source and CHANNEL in source:
             self.published = True
             return print(f"output script {self.name}", flush=True)
+        if "RelapseChannel.new" in source and CONSOLE in source:
+            self.console = True
+            return print(f"console script {self.name}", flush=True)
         wrapped = WRAPPED.fullmatch(source)
         if wrapped:
             source, name = unescape(wrapped[1]), unescape(wrapped[2])

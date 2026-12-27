@@ -3,6 +3,7 @@
 
 use std::{
     path::{Path, PathBuf},
+    rc::Rc,
     time::Duration,
 };
 
@@ -25,6 +26,7 @@ use ui::Tooltip;
 use workspace::ToolbarItemView as _;
 
 use crate::{
+    accounts::{Accounts, AccountsEvent},
     jump,
     look::*,
     menu::{HasMenu, Menu},
@@ -175,6 +177,33 @@ static COMMANDS: &[Command] = &[
         run: |shell, _, cx| shell.copy(cx),
     },
     Command {
+        icon: "account-multiple-outline",
+        title: "Accounts",
+        detail: "Launch, stop and join games",
+        run: |shell, window, cx| shell.open_accounts(window, cx),
+    },
+    Command {
+        icon: "play",
+        title: "Launch all accounts",
+        detail: "One after another, into the same game",
+        run: |shell, window, cx| {
+            shell.open_accounts(window, cx);
+            shell
+                .accounts
+                .update(cx, |accounts, cx| accounts.launch_all(window, cx));
+        },
+    },
+    Command {
+        icon: "stop",
+        title: "Stop all accounts",
+        detail: "Close every running game",
+        run: |shell, window, cx| {
+            shell
+                .accounts
+                .update(cx, |accounts, cx| accounts.stop_all(window, cx))
+        },
+    },
+    Command {
         icon: "theme-light-dark",
         title: "Switch theme",
         detail: "Change between light and dark",
@@ -305,11 +334,14 @@ pub struct Shell {
     palette: Option<Entity<Palette>>,
     jump: Option<Jump>,
     split_share: f32,
-    link: Link,
+    link: Rc<Link>,
+    accounts: Entity<Accounts>,
     clients: Vec<Running>,
     /// The picked client's id. Kept while it is away, so a reload doesn't move the target.
     target: Option<PathBuf>,
     picker_open: bool,
+    /// Whether the accounts panel was open when its button was pressed.
+    accounts_were_open: bool,
     focus: FocusHandle,
     window: ((f32, f32), bool),
     /// The tabs of the last start are still being opened: nothing may be remembered yet.
@@ -364,6 +396,27 @@ impl Shell {
                 .unwrap_or_else(|| discovery::DIRECTORY.into())
                 .into(),
         );
+        let link = Rc::new(link);
+        let accounts = cx.new(|cx| Accounts::new(link.clone(), window, cx));
+        cx.observe(&accounts, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(
+            &accounts,
+            window,
+            |this, accounts, event, window, cx| match event {
+                AccountsEvent::Say(level, text) => this.say(level, text, cx),
+                AccountsEvent::RunHere(client) => {
+                    this.target = Some(client.clone());
+                    cx.notify();
+                }
+                AccountsEvent::Closed => {
+                    let focus = accounts.focus_handle(cx);
+                    if focus.contains_focused(window, cx) || window.focused(cx).is_none() {
+                        window.focus(&this.focus, cx);
+                    }
+                }
+            },
+        )
+        .detach();
         cx.spawn(async move |this, cx| {
             while let Ok(event) = events.recv().await {
                 if this
@@ -431,9 +484,11 @@ impl Shell {
             jump: None,
             split_share: state.split,
             link,
+            accounts,
             clients: Vec::new(),
             target: None,
             picker_open: false,
+            accounts_were_open: false,
             focus,
             window: (state.window, state.maximized),
             restoring: true,
@@ -1563,6 +1618,8 @@ impl Shell {
         match event {
             Event::Clients(clients) => {
                 if self.clients != clients {
+                    self.accounts
+                        .update(cx, |accounts, cx| accounts.set_clients(&clients, cx));
                     self.clients = clients;
                     cx.notify();
                 }
@@ -2146,6 +2203,32 @@ impl Shell {
         }
     }
 
+    fn open_accounts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.picker_open = false;
+        self.accounts
+            .update(cx, |accounts, cx| accounts.open(window, cx));
+    }
+
+    fn accounts_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let accounts = self.accounts.read(cx);
+        let (running, all) = accounts.count();
+        let open = accounts.is_open();
+        flat("accounts", "account-multiple-outline", "Accounts")
+            .when(open, |button| button.bg(color(HOVER)))
+            .when(all > 0, |button| {
+                button.child(label(format!("{running}/{all}"), 11., QUIET))
+            })
+            .capture_any_mouse_down(
+                cx.listener(move |this, _, _, _| this.accounts_were_open = open),
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                // The press on the button already closed it.
+                if !this.accounts_were_open {
+                    this.open_accounts(window, cx);
+                }
+            }))
+    }
+
     fn client_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (dot, name, state): (Paint, SharedString, SharedString) = match self.target() {
             Some(client) if client.ready => (READY, client.profile.clone().into(), "Ready".into()),
@@ -2311,7 +2394,9 @@ impl Shell {
             .child(flat("showcase", "puzzle", "Showcase").tooltip(Tooltip::text(NOT_YET)))
             .child(space(px(13.)))
             .child(div().w(px(1.)).h_full().bg(color(LINE)))
-            .child(space(px(9.)))
+            .child(space(px(7.)))
+            .child(self.accounts_button(cx))
+            .child(space(px(7.)))
             .child(self.client_picker(cx))
             .child(space(px(8.)))
             .child(
@@ -2333,6 +2418,16 @@ impl Shell {
                     .child(semibold("Execute", 11., ACCENT))
                     .on_click(cx.listener(|this, _, _, cx| this.execute(cx))),
             )
+            // In the corner of the window: its button moves with the name in the picker.
+            .when(self.accounts.read(cx).is_open(), |bar| {
+                bar.child(deferred(
+                    div()
+                        .absolute()
+                        .bottom(px(38.))
+                        .right(px(12.))
+                        .child(self.accounts.clone()),
+                ))
+            })
     }
 }
 

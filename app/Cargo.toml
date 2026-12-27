@@ -47,6 +47,7 @@ theme.workspace = true
 theme_settings.workspace = true
 tree-sitter-luau = { path = "../crates/tree-sitter-luau" }
 ui.workspace = true
+util.workspace = true
 workspace.workspace = true
 worktree.workspace = true
 zed_actions.workspace = true

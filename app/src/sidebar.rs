@@ -356,6 +356,12 @@ impl Sidebar {
     }
 
     /// For the palette. Without a name: the recent ones first.
+    /// Favourites first.
+    pub fn last_files(&self, most: usize) -> Vec<PathBuf> {
+        let files = self.favourites.iter().chain(&self.recents);
+        files.take(most).cloned().collect()
+    }
+
     pub fn quick_files(&self, name: &str, cx: &App) -> Vec<(PathBuf, SharedString)> {
         let mut rows = Vec::new();
         if let Some(folder) = &self.folder {

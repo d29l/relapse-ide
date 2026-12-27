@@ -25,6 +25,8 @@ pub struct Prefs {
     pub cursor_blink: bool,
     pub problems: bool,
     pub scripts: Option<PathBuf>,
+    /// Shows Home when there is nothing else to show.
+    pub home: bool,
 }
 
 impl Default for Prefs {
@@ -38,6 +40,7 @@ impl Default for Prefs {
             cursor_blink: true,
             problems: true,
             scripts: None,
+            home: true,
         }
     }
 }

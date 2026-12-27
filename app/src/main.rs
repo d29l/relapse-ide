@@ -3,6 +3,7 @@
 
 mod accounts;
 mod assets;
+mod home;
 mod instance;
 mod join_target;
 mod jump;

@@ -27,6 +27,7 @@ use workspace::ToolbarItemView as _;
 
 use crate::{
     accounts::{Accounts, AccountsEvent},
+    home::home,
     jump,
     look::*,
     menu::{HasMenu, Menu},
@@ -81,6 +82,12 @@ static COMMANDS: &[Command] = &[
         title: "Execute script",
         detail: "Run the focused editor content",
         run: |shell, _, cx| shell.execute(cx),
+    },
+    Command {
+        icon: "home-outline",
+        title: "Home",
+        detail: "Ways to start, and the last scripts",
+        run: |shell, window, cx| shell.show_home(window, cx),
     },
     Command {
         icon: "cog-outline",
@@ -275,6 +282,7 @@ struct Pane {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
+    Home,
     Editor,
     Settings,
 }
@@ -507,9 +515,19 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let blank = |tab: &SavedTab| {
+            tab.path.is_none() && tab.unsaved.as_ref().is_none_or(|text| text.is_empty())
+        };
+        let mut saved_tabs = state.tabs;
+        if cx.global::<Prefs>().home && saved_tabs.iter().all(blank) {
+            saved_tabs.clear();
+            if files.is_empty() {
+                self.page = Page::Home;
+            }
+        }
         cx.spawn_in(window, async move |this, cx| {
             let mut opened = Vec::new();
-            for saved in state.tabs {
+            for saved in saved_tabs {
                 let buffer = match &saved.path {
                     Some(path) if saved.unsaved.is_none() && !path.is_file() => None,
                     Some(path) => {
@@ -550,7 +568,7 @@ impl Shell {
                 }
                 this.restoring = false;
                 if this.tabs.is_empty() && files.is_empty() {
-                    this.new_tab(window, cx);
+                    this.nothing_open(window, cx);
                 } else {
                     this.focus_editor(window, cx);
                 }
@@ -709,14 +727,18 @@ impl Shell {
             } => self.save_as(buffer.clone(), path.clone(), *close, window, cx),
             SidebarEvent::Say(text) => self.say("error", text, cx),
             SidebarEvent::Leave => self.focus_editor(window, cx),
-            SidebarEvent::Changed => self.remember(cx),
+            SidebarEvent::Changed => {
+                self.remember(cx);
+                // Home shows its files.
+                cx.notify();
+            }
         }
     }
 
     // Tabs
 
-    fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.page = Page::Editor;
+    pub fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_settings();
         let known = self
             .tabs
             .iter()
@@ -759,7 +781,7 @@ impl Shell {
         .detach_and_log_err(cx);
     }
 
-    fn ask_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn ask_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -803,7 +825,7 @@ impl Shell {
         buffer
     }
 
-    fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.page = Page::Editor;
         let buffer = self.blank(cx);
         let id = self.add_tab(buffer, cx);
@@ -915,10 +937,64 @@ impl Shell {
     }
 
     fn focus_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(editor) = self.editor() {
-            let focus = editor.focus_handle(cx);
-            window.focus(&focus, cx);
+        let focus = match self.editor() {
+            Some(editor) if self.page == Page::Editor => editor.focus_handle(cx),
+            _ => self.focus.clone(),
+        };
+        window.focus(&focus, cx);
+    }
+
+    // Home
+
+    /// After the last tab is closed, and at the start without any.
+    fn nothing_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.panes.clear();
+        self.pane = 0;
+        self.line_box = None;
+        if cx.global::<Prefs>().home {
+            self.show_home(window, cx);
+            self.remember(cx);
+        } else {
+            self.new_tab(window, cx);
         }
+    }
+
+    fn show_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.page = Page::Home;
+        self.focus_editor(window, cx);
+        cx.notify();
+    }
+
+    fn show_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.is_empty() {
+            self.new_tab(window, cx);
+        } else {
+            self.page = Page::Editor;
+            self.focus_editor(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn leave_settings(&mut self) {
+        if self.page == Page::Settings {
+            self.page = if self.tabs.is_empty() {
+                Page::Home
+            } else {
+                Page::Editor
+            };
+        }
+    }
+
+    pub fn pick_folder(&mut self, cx: &mut Context<Self>) {
+        self.settings
+            .update(cx, |settings, cx| settings.pick_folder(cx));
+    }
+
+    pub fn toggle_home_at_start(&mut self, cx: &mut Context<Self>) {
+        self.settings.update(cx, |settings, cx| {
+            settings.change(cx, |prefs| prefs.home = !prefs.home)
+        });
+        cx.notify();
     }
 
     fn make_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1077,10 +1153,7 @@ impl Shell {
         self.tabs.remove(index);
         self.list_problems(cx);
         if self.tabs.is_empty() {
-            if self.panes.len() == 2 {
-                self.toggle_split(window, cx);
-            }
-            self.new_tab(window, cx);
+            self.nothing_open(window, cx);
             return;
         }
         let next = self.tabs[index.min(self.tabs.len() - 1)].id();
@@ -1115,6 +1188,9 @@ impl Shell {
     }
 
     fn toggle_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.is_empty() {
+            return;
+        }
         self.page = Page::Editor;
         self.line_box = None;
         if self.panes.len() == 2 {
@@ -1271,7 +1347,7 @@ impl Shell {
 
     // The palette and what only it has
 
-    fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.palette.is_some() {
             self.close_palette(window, cx);
             return;
@@ -1285,7 +1361,10 @@ impl Shell {
                 PaletteEvent::Closed => {}
                 PaletteEvent::Chosen(Choice::File(path)) => this.open(path.clone(), window, cx),
                 PaletteEvent::Chosen(Choice::Command(command)) => {
-                    this.page = Page::Editor;
+                    if !this.tabs.is_empty() {
+                        this.page = Page::Editor;
+                    }
+                    this.leave_settings();
                     this.focus_editor(window, cx);
                     (command.run)(this, window, cx);
                 }
@@ -1303,10 +1382,7 @@ impl Shell {
         };
         // Unless something else took the cursor.
         if palette.focus_handle(cx).is_focused(window) {
-            window.focus(&self.focus, cx);
-            if self.page == Page::Editor {
-                self.focus_editor(window, cx);
-            }
+            self.focus_editor(window, cx);
         }
         cx.notify();
     }
@@ -1780,23 +1856,15 @@ impl Shell {
             .border_color(color(BAR_LINE))
             .child(space(px(11.)))
             .child(
-                self.page_button("home", "home-outline", "Home", false)
-                    .tooltip(Tooltip::text(NOT_YET)),
+                self.page_button("home", "home-outline", "Home", self.page == Page::Home)
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, window, cx| this.show_home(window, cx))),
             )
             .child(space(px(5.)))
             .child(
                 self.page_button("editor", "code-tags", "Editor", self.page == Page::Editor)
                     .cursor_pointer()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.page = Page::Editor;
-                        this.focus_editor(window, cx);
-                        cx.notify();
-                    })),
-            )
-            .child(space(px(5.)))
-            .child(
-                self.page_button("online", "earth", "Online", false)
-                    .tooltip(Tooltip::text(NOT_YET)),
+                    .on_click(cx.listener(|this, _, window, cx| this.show_editor(window, cx))),
             )
             .child(space(px(8.)))
             .child(div().flex_none().w(px(1.)).h_full().bg(color(BAR_LINE)))
@@ -2186,12 +2254,11 @@ impl Shell {
 
     fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.page == Page::Settings {
-            self.page = Page::Editor;
-            self.focus_editor(window, cx);
+            self.leave_settings();
         } else {
             self.page = Page::Settings;
-            window.focus(&self.focus, cx);
         }
+        self.focus_editor(window, cx);
         cx.notify();
     }
 
@@ -2203,7 +2270,7 @@ impl Shell {
         }
     }
 
-    fn open_accounts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_accounts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.picker_open = false;
         self.accounts
             .update(cx, |accounts, cx| accounts.open(window, cx));
@@ -2554,7 +2621,7 @@ impl Render for Shell {
                                 .child(self.settings.clone()),
                         )
                     })
-                    .when(self.page == Page::Editor, |body| {
+                    .when(self.page != Page::Settings, |body| {
                         body.child(
                             div()
                                 .flex()
@@ -2562,7 +2629,12 @@ impl Render for Shell {
                                 .flex_1()
                                 .min_w_0()
                                 .h_full()
-                                .child(self.panes(cx))
+                                .child(if self.page == Page::Home {
+                                    let recents = self.sidebar.read(cx).last_files(8);
+                                    home(recents, cx).into_any_element()
+                                } else {
+                                    self.panes(cx).into_any_element()
+                                })
                                 .child(
                                     div()
                                         .relative()

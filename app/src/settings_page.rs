@@ -21,7 +21,7 @@ pub struct SettingsPage;
 impl EventEmitter<SettingsEvent> for SettingsPage {}
 
 impl SettingsPage {
-    fn change(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Prefs)) {
+    pub fn change(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Prefs)) {
         if let Err(error) = prefs::change(cx, edit) {
             cx.emit(SettingsEvent::Failed(format!(
                 "Can't save the settings: {error:#}"
@@ -155,6 +155,30 @@ impl SettingsPage {
             .into_any_element()
     }
 
+    pub fn pick_folder(&mut self, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Use this folder".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let picked = picked.await;
+            this.update(cx, |this, cx| match picked {
+                Ok(Ok(Some(folders))) => {
+                    let folder = folders.into_iter().next();
+                    this.change(cx, |prefs| prefs.scripts = folder);
+                    cx.emit(SettingsEvent::ScriptsFolder);
+                }
+                Ok(Err(error)) => cx.emit(SettingsEvent::Failed(format!(
+                    "Can't ask for a folder: {error:#}"
+                ))),
+                _ => {}
+            })
+        })
+        .detach();
+    }
+
     fn scripts_folder(&self, cx: &mut Context<Self>) -> AnyElement {
         let folder = prefs::scripts_folder(cx);
         let changed = cx.global::<Prefs>().scripts.is_some();
@@ -187,29 +211,8 @@ impl SettingsPage {
             )
         })
         .child(
-            button("change", "Change...").on_click(cx.listener(|_, _, _, cx| {
-                let picked = cx.prompt_for_paths(PathPromptOptions {
-                    files: false,
-                    directories: true,
-                    multiple: false,
-                    prompt: Some("Use this folder".into()),
-                });
-                cx.spawn(async move |this, cx| {
-                    let picked = picked.await;
-                    this.update(cx, |this, cx| match picked {
-                        Ok(Ok(Some(folders))) => {
-                            let folder = folders.into_iter().next();
-                            this.change(cx, |prefs| prefs.scripts = folder);
-                            cx.emit(SettingsEvent::ScriptsFolder);
-                        }
-                        Ok(Err(error)) => cx.emit(SettingsEvent::Failed(format!(
-                            "Can't ask for a folder: {error:#}"
-                        ))),
-                        _ => {}
-                    })
-                })
-                .detach();
-            })),
+            button("change", "Change...")
+                .on_click(cx.listener(|this, _, _, cx| this.pick_folder(cx))),
         )
         .into_any_element()
     }
@@ -295,6 +298,13 @@ impl Render for SettingsPage {
                         cx,
                     ))
                     .child(title("FILES"))
+                    .child(self.switch(
+                        "home",
+                        "Show Home at start",
+                        "When no scripts are open, instead of an empty one.",
+                        |prefs| &mut prefs.home,
+                        cx,
+                    ))
                     .child(self.scripts_folder(cx)),
             )
     }

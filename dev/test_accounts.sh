@@ -26,10 +26,10 @@ drive key:escape wait:200 key:f5 wait:700
 ok "without a choice, scripts go to the first one in a game"
 main=825 other=859 broken=893
 # The panel stays open between the clicks.
-drive click:$open wait:400 click:$name,$alt wait:100 click:$name,$main wait:100 click:$name,$broken wait:200; shot switched
+drive click:$open wait:400 click:$name,$alt wait:100 click:$name,$main wait:100 click:$name,$broken wait:200; shot ticked
 drive key:escape wait:200 key:f5 wait:700
 [ "$(all_scripts)" = "1 1 0" ] || fail "only Main and a stopped one are on, but: $(all_scripts)"
-ok "only the switched-on ones get scripts, and a stopped one can be on"
+ok "only the ticked ones get scripts, and a stopped one can be ticked"
 drive click:$open wait:400 click:$name,$other wait:200 key:escape wait:200 key:f5 wait:700; shot several
 [ "$(all_scripts)" = "1 2 1" ] || fail "Main and Other are on, but: $(all_scripts)"
 ok "several at once"

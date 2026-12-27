@@ -14,7 +14,7 @@ pub struct State {
     pub recents: Vec<PathBuf>,
     pub favourites: Vec<PathBuf>,
     pub open_folders: Vec<PathBuf>,
-    /// The accounts scripts run on. None until one is switched on or off.
+    /// The accounts scripts run on. None until one is ticked or unticked.
     pub run_on: Option<Vec<String>>,
     pub window: (f32, f32),
     pub maximized: bool,

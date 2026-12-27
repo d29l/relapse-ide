@@ -45,7 +45,7 @@ const NOT_RUNNING: &str = "Not running";
 pub enum AccountsEvent {
     Say(&'static str, String),
     /// Another choice of where scripts run.
-    Switched,
+    Ticked,
     Closed,
 }
 
@@ -81,7 +81,7 @@ struct Naming {
 pub struct Accounts {
     link: Rc<Link>,
     clients: Vec<Running>,
-    /// The accounts that are switched on for scripts, running or not. None until one is switched:
+    /// The accounts that are ticked for scripts, running or not. None until one is clicked:
     /// then it's the first one in a game.
     run_on: Option<Vec<String>>,
     accounts: Vec<Account>,
@@ -238,7 +238,7 @@ impl Accounts {
         self.run_on.clone()
     }
 
-    /// The listed accounts that are switched on.
+    /// The listed accounts that are ticked.
     fn on(&self) -> Vec<String> {
         let Some(run_on) = &self.run_on else {
             let clients = &self.clients;
@@ -254,7 +254,7 @@ impl Accounts {
         names
     }
 
-    fn switch(&mut self, name: &str, cx: &mut Context<Self>) {
+    fn tick(&mut self, name: &str, cx: &mut Context<Self>) {
         let mut run_on = self.run_on.take().unwrap_or_else(|| self.on());
         if run_on.iter().any(|on| on == name) {
             run_on.retain(|on| on != name);
@@ -262,7 +262,7 @@ impl Accounts {
             run_on.push(name.to_owned());
         }
         self.run_on = Some(run_on);
-        cx.emit(AccountsEvent::Switched);
+        cx.emit(AccountsEvent::Ticked);
         cx.notify();
     }
 
@@ -286,29 +286,23 @@ impl Accounts {
             }
             _ if !ready.is_empty() => return (ready, None),
             [] if self.run_on.is_some() && !self.listed().is_empty() => {
-                "No account is switched on. Choose where scripts run in the list next to Execute."
-                    .into()
+                "No account is picked. Pick where scripts run in the list next to Execute.".into()
             }
             [] => "No account is running. Launch one from the list next to Execute.".into(),
             [name] => {
-                format!(
-                    "{name} isn't running. Launch it, or switch on another one next to Execute."
-                )
+                format!("{name} isn't running. Launch it, or pick another one next to Execute.")
             }
-            names => format!(
-                "None of the {} switched-on accounts is running.",
-                names.len()
-            ),
+            names => format!("None of the {} picked accounts is running.", names.len()),
         };
         (ready, Some(missed))
     }
 
-    /// What the button shows: a name, or how many are switched on, and how they are.
+    /// What the button shows: a name, or how many are ticked, and how they are.
     pub fn shown(&self) -> (SharedString, Paint, SharedString) {
         let on = self.on();
         let name = match on.as_slice() {
             [] if self.run_on.is_some() && !self.listed().is_empty() => {
-                return ("No account switched on".into(), HANDLE, "".into());
+                return ("No account picked".into(), HANDLE, "".into());
             }
             [] => {
                 // One that starts is about to be the first.
@@ -841,7 +835,7 @@ impl Accounts {
                 if let Purpose::Rename(name) = &naming.purpose
                     && !typed.is_empty()
                 {
-                    // It stays switched on, and where it is in the list.
+                    // It stays ticked, and where it is in the list.
                     let known = self
                         .first
                         .iter_mut()
@@ -849,7 +843,7 @@ impl Accounts {
                     known
                         .filter(|known| *known == name)
                         .for_each(|known| known.clone_from(&typed));
-                    cx.emit(AccountsEvent::Switched);
+                    cx.emit(AccountsEvent::Ticked);
                 }
                 self.look(cx);
                 self.naming = None;
@@ -896,10 +890,10 @@ impl Accounts {
             this.update(cx, |this, cx| {
                 match removed {
                     Ok(_) => {
-                        // A new one with the same name starts switched off.
+                        // A new one with the same name starts without a tick.
                         if let Some(run_on) = &mut this.run_on {
                             run_on.retain(|on| *on != name);
-                            cx.emit(AccountsEvent::Switched);
+                            cx.emit(AccountsEvent::Ticked);
                         }
                     }
                     Err(error) => this.say("error", format!("Can't remove {name}: {error}"), cx),
@@ -973,7 +967,7 @@ impl Accounts {
                 .flex_none()
                 .items_center()
                 .h(px(34.))
-                .pl(px(39.))
+                .pl(px(26.))
                 .pr(px(10.))
                 .gap(px(6.))
                 .child(icon("alert-circle-outline", 11., WARNING).ml(px(-3.)))
@@ -987,7 +981,7 @@ impl Accounts {
                 .tooltip(Tooltip::text(error.clone()))
                 .into_any_element();
         }
-        // One that isn't in the list, or whose settings can't be read, can only be switched.
+        // One that isn't in the list, or whose settings can't be read, can only be ticked.
         let account = account.filter(|account| account.broken.is_none());
         let known = account.is_some();
         let doing = self.doing.get(&name).copied();
@@ -999,8 +993,8 @@ impl Accounts {
             .map(|names| names.username.clone())
             .filter(|username| *username != name);
         let group = SharedString::from(format!("account-{index}"));
-        let (menus, dots, acts, switches) =
-            (name.clone(), name.clone(), name.clone(), name.clone());
+        let who = SharedString::from(format!("who-{index}"));
+        let (menus, dots, acts, ticks) = (name.clone(), name.clone(), name.clone(), name.clone());
         div()
             .id(("account", index))
             .group(group.clone())
@@ -1020,22 +1014,31 @@ impl Accounts {
                     .h_full()
                     .min_w_0()
                     .items_center()
-                    .pl(px(9.))
+                    .group(who.clone())
+                    .pl(px(6.))
                     .gap(px(6.))
                     .cursor_pointer()
                     .tooltip(Tooltip::text(if on {
-                        "Execute runs scripts here"
+                        "Execute runs scripts here. Click to leave it out."
                     } else {
-                        "Execute leaves this one out"
+                        "Click to run scripts here"
                     }))
-                    .on_click(cx.listener(move |this, _, _, cx| this.switch(&switches, cx)))
-                    .child(switch(on, 10.))
+                    .on_click(cx.listener(move |this, _, _, cx| this.tick(&ticks, cx)))
+                    // Pink when picked. Otherwise only a faint one under the mouse.
+                    .child(div().flex_none().size(px(14.)).child(if on {
+                        icon("check", 14., ACCENT).into_any_element()
+                    } else {
+                        div()
+                            .invisible()
+                            .group_hover(who, |style| style.visible())
+                            .child(icon("check", 14., HANDLE))
+                            .into_any_element()
+                    }))
                     .child(
                         div()
                             .flex_none()
                             .size(px(5.))
-                            .ml(px(3.))
-                            .mr(px(2.))
+                            .mr(px(3.))
                             .rounded_full()
                             .bg(color(dot)),
                     )

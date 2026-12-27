@@ -408,7 +408,7 @@ impl Shell {
             window,
             |this, accounts, event, window, cx| match event {
                 AccountsEvent::Say(level, text) => this.say(level, text, cx),
-                AccountsEvent::Switched => this.remember(cx),
+                AccountsEvent::Ticked => this.remember(cx),
                 AccountsEvent::Closed => {
                     let focus = accounts.focus_handle(cx);
                     if focus.contains_focused(window, cx) || window.focused(cx).is_none() {

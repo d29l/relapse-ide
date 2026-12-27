@@ -125,21 +125,6 @@ pub fn flat(id: impl Into<ElementId>, icon_name: &str, text: &'static str) -> St
         .child(label(text, 11., NORMAL))
 }
 
-/// An on/off switch, drawn around a knob of this size.
-pub fn switch(on: bool, knob: f32) -> Div {
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .w(px(knob * 2. + 4.))
-        .h(px(knob + 4.))
-        .p(px(2.))
-        .rounded_full()
-        .bg(color(if on { ACCENT } else { HANDLE }))
-        .when(on, |track| track.justify_end())
-        .child(div().size(px(knob)).rounded_full().bg(color(KNOB)))
-}
-
 /// A square button with only an icon.
 pub fn icon_button(
     id: impl Into<ElementId>,

@@ -9,15 +9,13 @@ ours = Image.open(sys.argv[2]).convert("RGB")
 both = Image.new("RGB", (ref.width * 2 + 20, ref.height), "white")
 both.paste(ref, (0, 0)); both.paste(ours, (ref.width + 20, 0)); both.save(sys.argv[3])
 
-BOXES = {  # window coordinates in the reference, with room around the label
-    "Home": (39, 52, 82, 72), "Editor": (117, 52, 160, 72), "Online": (194, 52, 240, 72), "tab name": (264, 52, 300, 72),
+BOXES = {  # window coordinates in the reference, with room around the label; only what is in the same place
+    "Home": (39, 52, 82, 72), "Editor": (117, 52, 160, 72), "tab name": (264, 52, 300, 72),
     "plus": (330, 52, 346, 72), "Search files": (38, 98, 115, 118), "RECENTS": (30, 134, 85, 147), "recent name": (33, 162, 70, 178),
-    "recent path": (33, 180, 100, 191), "New File": (33, 492, 95, 511), "PLUGINS": (10, 531, 64, 544), "Showcase": (45, 594, 104, 612),
-    "scripts": (10, 640, 46, 656), "dex-full": (32, 668, 80, 686), "etherion.lua": (31, 727, 100, 744), "iy.lua row": (31, 811, 64, 828),
+    "recent path": (33, 180, 100, 191), "New File": (33, 492, 95, 511),
     "line 1": (250, 118, 272, 132), "line 1 code": (293, 118, 308, 132), "line 38": (250, 784, 272, 796), "Lua": (242, 800, 264, 816), "UTF-8": (275, 800, 309, 816), "LF": (320, 800, 336, 816),
     "Problems": (262, 827, 318, 845), "Output": (385, 827, 429, 845), "Clear output": (1510, 827, 1544, 844),
-    "Save": (879, 995, 908, 1015), "Copy": (944, 995, 976, 1015), "Clear": (1012, 995, 1044, 1015), "Git": (1090, 995, 1111, 1015),
-    "Showcase action": (1147, 995, 1204, 1015), "No clients": (1256, 995, 1312, 1015), "Click to refresh": (1314, 995, 1394, 1015), "Execute": (1489, 995, 1537, 1015),
+    "No clients": (1256, 995, 1312, 1015), "Click to refresh": (1314, 995, 1394, 1015), "Execute": (1489, 995, 1537, 1015),
 }
 
 

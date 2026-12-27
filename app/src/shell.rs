@@ -2454,12 +2454,6 @@ impl Shell {
                     .on_click(cx.listener(|this, _, window, cx| this.clear(window, cx))),
             )
             .child(space(px(7.)))
-            .child(tick(16.))
-            .child(space(px(7.)))
-            .child(flat("git", "puzzle", "Git").tooltip(Tooltip::text(NOT_YET)))
-            .child(space(px(6.)))
-            .child(flat("showcase", "puzzle", "Showcase").tooltip(Tooltip::text(NOT_YET)))
-            .child(space(px(13.)))
             .child(div().w(px(1.)).h_full().bg(color(LINE)))
             .child(space(px(7.)))
             .child(self.accounts_button(cx))

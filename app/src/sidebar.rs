@@ -999,29 +999,6 @@ fn heading(text: impl Into<SharedString>) -> impl IntoElement {
     label(text, 10., QUIET).font_weight(gpui::FontWeight::BOLD)
 }
 
-fn plugin(id: &'static str, name: &'static str) -> impl IntoElement {
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .mx(px(6.))
-        .h(px(32.))
-        .rounded(px(6.))
-        .border_1()
-        .border_color(color(SOFT_OUTLINE))
-        .pl(px(9.))
-        .pr(px(10.))
-        .child(div().w(px(4.)).h(px(16.)).rounded(px(2.)).bg(color(HANDLE)))
-        .child(space(px(8.)))
-        .child(icon("puzzle", 13., QUIET))
-        .child(space(px(6.)))
-        .child(semibold(name, 11., NORMAL))
-        .child(div().flex_1())
-        .child(icon("chevron-down", 14., QUIET))
-        .tooltip(Tooltip::text(NOT_YET))
-}
-
 fn line() -> impl IntoElement {
     div().h(px(1.)).w_full().flex_none().bg(color(SECTION_LINE))
 }
@@ -1155,20 +1132,6 @@ impl Render for Sidebar {
                     .child(self.new_button("new-file", "+ New File", Purpose::File, cx))
                     .child(self.new_button("new-folder", "New Folder", Purpose::Folder, cx)),
             )
-            .child(line())
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .h(px(27.))
-                    .pl(px(13.))
-                    .child(heading("PLUGINS")),
-            )
-            .child(plugin("plugin-git", "Git"))
-            .child(div().h(px(4.)).flex_none())
-            .child(plugin("plugin-showcase", "Showcase"))
-            .child(div().h(px(8.)).flex_none())
             .child(line())
             .child(
                 div()

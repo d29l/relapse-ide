@@ -43,11 +43,11 @@ grep -q -- "--x" "$lib/folk.lua" || fail "the second start's file wasn't opened"
 echo "ok   a second start opens its file in the first window"
 
 # From the list's menu, by keyboard: the last two entries are Rename and Move to trash.
-drive rclick:70,792 wait:300 key:up key:up key:enter wait:300 type:song key:enter wait:600; shot renamed
+drive rclick:70,688 wait:300 key:up key:up key:enter wait:300 type:song key:enter wait:600; shot renamed
 drive key:ctrl+end type:--y key:ctrl+s wait:500
 [ ! -e "$lib/folk.lua" ] && grep -q -- "--y" "$lib/song.lua" || fail "the tab didn't follow the renamed file"
 echo "ok   an open tab follows a renamed file"
-drive rclick:70,876 wait:300 key:up key:enter wait:300; shot trash
+drive rclick:70,772 wait:300 key:up key:enter wait:300; shot trash
 [ -e "$lib/song.lua" ] || fail "trashed without asking"
 drive key:enter wait:800; shot trashed
 [ ! -e "$lib/song.lua" ] && [ -e "$home/.local/share/Trash/files/song.lua" ] || fail "move to trash"

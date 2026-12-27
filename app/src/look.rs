@@ -47,7 +47,6 @@ pub const SECTION_LINE: Paint = paint(0xf1f3f6, 0x212121);
 pub const OUTPUT_LINE: Paint = paint(0xecf0f4, 0x242424);
 pub const SPLIT_LINE: Paint = paint(0xebe5ec, 0x2a2a2a);
 pub const OUTLINE: Paint = paint(0xe4e9ef, 0x2e2e2e);
-pub const SOFT_OUTLINE: Paint = paint(0xeaeef3, 0x282828);
 pub const TICK: Paint = paint(0xd9e0e8, 0x353535);
 
 pub const STRONG: Paint = paint(0x1e2632, 0xededed);
@@ -122,11 +121,7 @@ pub fn flat(id: impl Into<ElementId>, icon_name: &str, text: &'static str) -> St
         .rounded(px(6.))
         .cursor_pointer()
         .hover(|style| style.bg(color(HOVER)))
-        .child(icon(
-            icon_name,
-            if icon_name == "puzzle" { 13. } else { 14. },
-            NORMAL,
-        ))
+        .child(icon(icon_name, 14., NORMAL))
         .child(label(text, 11., NORMAL))
 }
 

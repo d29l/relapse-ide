@@ -4,8 +4,7 @@ A fast script editor for Relapse on Linux. The editing core is copied from
 [Zed](https://github.com/zed-industries/zed); scripts reach Relapse through its SDK, ported to Rust.
 
 **State: early, but usable for editing.** Files, tabs, split view, find and replace, syntax errors
-and settings work, scripts run in the game, and accounts can be managed. The two plugins are only
-drawn so far.
+and settings work, scripts run in the game, and accounts can be managed.
 
 **Accounts**, next to Execute, starts and stops Relapse accounts, one by one or all together, and
 sends them into the same game or the same server. New ones sign in on Roblox's own screen; the

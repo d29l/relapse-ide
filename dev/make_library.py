@@ -107,5 +107,5 @@ for name in ("dex-full", "wayfinder"):
 (folder / "iy.lua").write_text("\n".join(lines) + "\n")
 (folder / "etherion.lua").write_text('print("hello from etherion")\nwarn("careful")\n')
 (folder / "folk.lua").write_text('local text = "folk"\nprint(text)\n')
-(folder / "falcon-showcase-demo.txt").write_text("demo\n")
+(folder / "falcon-demo.txt").write_text("demo\n")
 (folder / "wide.lua").write_text("local before = 1\nlocal wide = { " + "0x1234ABCD, " * 12416 + "}\nprint(before)\n")

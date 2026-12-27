@@ -3,10 +3,12 @@
 
 mod assets;
 mod instance;
+mod jump;
 mod look;
 mod luau;
 mod menu;
 mod output;
+mod palette;
 mod prefs;
 mod problems;
 mod relapse;
@@ -32,8 +34,8 @@ use smol::channel::Receiver;
 
 use crate::{
     shell::{
-        Bigger, CloseTab, Execute, FindFile, GoToLine, NewTab, NextTab, NormalSize, OpenFile,
-        PreviousTab, ReopenTab, Save, Settings, Shell, Smaller, ToggleSplit,
+        Bigger, CloseTab, Execute, FindFile, GoToLine, JumpHints, NewTab, NextTab, NormalSize,
+        OpenFile, OpenPalette, PreviousTab, ReopenTab, Save, Settings, Shell, Smaller, ToggleSplit,
     },
     state::State,
 };
@@ -137,6 +139,9 @@ fn start(files: Vec<PathBuf>, more_files: Receiver<Vec<PathBuf>>, fs: Arc<dyn Fs
             KeyBinding::new("ctrl-p", FindFile, context),
             KeyBinding::new("ctrl-g", GoToLine, context),
             KeyBinding::new("ctrl-,", Settings, context),
+            KeyBinding::new("ctrl-shift-p", OpenPalette, context),
+            KeyBinding::new("f1", OpenPalette, context),
+            KeyBinding::new("ctrl-;", JumpHints, context),
             KeyBinding::new("ctrl-=", Bigger, context),
             KeyBinding::new("ctrl-+", Bigger, context),
             KeyBinding::new("ctrl--", Smaller, context),
@@ -147,6 +152,7 @@ fn start(files: Vec<PathBuf>, more_files: Receiver<Vec<PathBuf>>, fs: Arc<dyn Fs
         "FileSearch > Editor",
         "NameBox > Editor",
         "LineBox > Editor",
+        "Palette > Editor",
     ] {
         cx.bind_keys([
             KeyBinding::new("enter", ::menu::Confirm, Some(context)),

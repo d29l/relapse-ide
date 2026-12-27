@@ -81,7 +81,7 @@ with tempfile.TemporaryFile(dir=os.environ["XDG_RUNTIME_DIR"]) as file:
     roundtrip()
 
 KEYS = {"escape": 1, "backspace": 14, "tab": 15, "enter": 28, "space": 57, "home": 102, "up": 103, "pageup": 104,
-        "left": 105, "right": 106, "end": 107, "down": 108, "pagedown": 109, "delete": 111, "f5": 63}
+        "left": 105, "right": 106, "end": 107, "down": 108, "pagedown": 109, "delete": 111, "f1": 59, "f5": 63}
 for row, start in (("1234567890-=", 2), ("qwertyuiop[]", 16), ("asdfghjkl;'`", 30), ("\\zxcvbnm,./", 43)):
     KEYS |= {char: start + index for index, char in enumerate(row)}
 KEYS[" "], KEYS["\n"] = 57, 28

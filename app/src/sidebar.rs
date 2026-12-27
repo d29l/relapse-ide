@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use collections::HashSet;
 use editor::{Editor, EditorEvent};
 use gpui::{
-    AnyElement, ClipboardItem, Context, Entity, EventEmitter, Focusable as _, FontWeight,
+    AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, Focusable as _, FontWeight,
     ListAlignment, ListState, MouseButton, MouseDownEvent, PromptLevel, SharedString, Subscription,
     Window, div, list, prelude::*, px,
 };
@@ -353,6 +353,31 @@ impl Sidebar {
                 kind: Kind::File,
             }
         }));
+    }
+
+    /// For the palette. Without a name: the recent ones first.
+    pub fn quick_files(&self, name: &str, cx: &App) -> Vec<(PathBuf, SharedString)> {
+        let mut rows = Vec::new();
+        if let Some(folder) = &self.folder {
+            self.find(&folder.read(cx).snapshot(), name, &mut rows);
+        }
+        let found = rows.into_iter().map(|row| row.path);
+        let name = name.to_lowercase();
+        let recents = self.recents.iter().filter(|path| {
+            let path = path.to_string_lossy().to_lowercase();
+            name.split_whitespace().all(|word| path.contains(word))
+        });
+        let files: Vec<PathBuf> = if name.trim().is_empty() {
+            recents.cloned().chain(found).collect()
+        } else {
+            found.chain(recents.cloned()).collect()
+        };
+        let mut seen = HashSet::default();
+        files
+            .into_iter()
+            .filter(|path| seen.insert(path.clone()))
+            .map(|path| (path.clone(), file_name(&path)))
+            .collect()
     }
 
     fn toggle(&mut self, path: PathBuf, cx: &mut Context<Self>) {

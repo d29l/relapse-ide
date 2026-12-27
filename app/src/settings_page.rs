@@ -312,3 +312,11 @@ pub fn zoom(by: i32, cx: &mut App) {
         log::error!("settings: {error:#}");
     }
 }
+
+/// Picks the look that isn't on.
+pub fn swap_look(cx: &mut App) {
+    let look = if is_dark() { Look::Light } else { Look::Dark };
+    if let Err(error) = prefs::change(cx, |prefs| prefs.look = look) {
+        log::error!("settings: {error:#}");
+    }
+}

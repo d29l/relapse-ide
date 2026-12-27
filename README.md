@@ -12,9 +12,11 @@ never replaced without asking. The light or dark look follows the desktop, or is
 | Keys | |
 | --- | --- |
 | Ctrl+Enter, F5 | Execute |
+| Ctrl+Shift+P, F1 | All commands; `>` and a name opens a file |
 | Ctrl+P | Find a file |
 | Ctrl+F, Ctrl+H | Find, replace |
 | Ctrl+G | Go to a line |
+| Ctrl+; | Jump hints: type the two letters on a word to go there |
 | Ctrl+\ | Split view |
 | Ctrl+T, Ctrl+W, Ctrl+Shift+T | New tab, close, reopen |
 | Ctrl+, | Settings |

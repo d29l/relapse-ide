@@ -70,13 +70,17 @@ pub fn set_dark(dark: bool) {
     DARK.store(dark, Ordering::Relaxed);
 }
 
+pub fn is_dark() -> bool {
+    DARK.load(Ordering::Relaxed)
+}
+
 pub fn color(paint: Paint) -> Hsla {
-    rgb(if DARK.load(Ordering::Relaxed) {
-        paint.dark
-    } else {
-        paint.light
-    })
-    .into()
+    rgb(if is_dark() { paint.dark } else { paint.light }).into()
+}
+
+/// Laid over the window behind the palette.
+pub fn shade() -> Hsla {
+    gpui::black().opacity(if is_dark() { 0.7 } else { 0.35 })
 }
 
 pub fn icon(name: &str, size: f32, paint: Paint) -> Svg {

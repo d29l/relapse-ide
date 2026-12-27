@@ -15,19 +15,21 @@ use gpui::{
 };
 use language::{Bias, Buffer, BufferEvent, DiskState, LineEnding, Point};
 use project::Project;
-use search::BufferSearchBar;
+use search::{BufferSearchBar, buffer_search::Deploy};
 use smol::channel::Receiver;
 use ui::Tooltip;
 use workspace::ToolbarItemView as _;
 
 use crate::{
+    jump,
     look::*,
     menu::{HasMenu, Menu},
-    output::{GoTo, Output},
+    output::{self, GoTo, Output, Shown},
+    palette::{Choice, Command, Palette, PaletteEvent},
     prefs::{self, Prefs},
     problems::{self, Problem},
     relapse::{self, Client, Link},
-    settings_page::{SettingsEvent, SettingsPage, zoom},
+    settings_page::{SettingsEvent, SettingsPage, swap_look, zoom},
     sidebar::{Sidebar, SidebarEvent, file_name},
     state::{SavedTab, State},
 };
@@ -50,8 +52,143 @@ actions!(
         Bigger,
         Smaller,
         NormalSize,
+        OpenPalette,
+        JumpHints,
     ]
 );
+
+/// The palette's list, in the order it is shown.
+static COMMANDS: &[Command] = &[
+    Command {
+        icon: "file-plus-outline",
+        title: "New script",
+        detail: "Open a blank editor tab",
+        run: |shell, window, cx| shell.new_tab(window, cx),
+    },
+    Command {
+        icon: "content-save-outline",
+        title: "Save file",
+        detail: "Save the focused editor tab",
+        run: |shell, window, cx| shell.save_active(window, cx),
+    },
+    Command {
+        icon: "play",
+        title: "Execute script",
+        detail: "Run the focused editor content",
+        run: |shell, _, cx| shell.execute(cx),
+    },
+    Command {
+        icon: "cog-outline",
+        title: "Open settings",
+        detail: "Text size, theme, scripts folder",
+        run: |shell, window, cx| shell.toggle_settings(window, cx),
+    },
+    Command {
+        icon: "view-agenda-outline",
+        title: "Toggle split editors",
+        detail: "Show or hide the second editor pane",
+        run: |shell, window, cx| shell.toggle_split(window, cx),
+    },
+    Command {
+        icon: "alert-circle-outline",
+        title: "Toggle problems panel",
+        detail: "Show diagnostics",
+        run: |shell, _, cx| shell.toggle_output(output::Page::Problems, cx),
+    },
+    Command {
+        icon: "console",
+        title: "Toggle output console",
+        detail: "Show editor and runtime messages",
+        run: |shell, _, cx| shell.toggle_output(output::Page::Output, cx),
+    },
+    Command {
+        icon: "rabbit-variant",
+        title: "Vim jump hints",
+        detail: "Show easymotion-style jump hints",
+        run: |shell, window, cx| shell.start_jump(window, cx),
+    },
+    Command {
+        icon: "code-braces",
+        title: "Surround selection",
+        detail: "Wrap selection in double quotes",
+        run: |shell, window, cx| shell.surround(window, cx),
+    },
+    Command {
+        icon: "magnify",
+        title: "Find",
+        detail: "Search in the focused script",
+        run: |shell, window, cx| shell.search(&Deploy::find(), window, cx),
+    },
+    Command {
+        icon: "find-replace",
+        title: "Replace",
+        detail: "Search and replace in the focused script",
+        run: |shell, window, cx| shell.search(&Deploy::replace(), window, cx),
+    },
+    Command {
+        icon: "format-list-numbered",
+        title: "Go to line",
+        detail: "Jump to a line number",
+        run: |shell, window, cx| shell.ask_line(shell.pane, window, cx),
+    },
+    Command {
+        icon: "comment-outline",
+        title: "Toggle comment",
+        detail: "Comment the selected lines out, or back in",
+        run: |shell, window, cx| {
+            if let Some(editor) = shell.editor().cloned() {
+                editor.update(cx, |editor, cx| {
+                    editor.toggle_comments(&Default::default(), window, cx)
+                });
+            }
+        },
+    },
+    Command {
+        icon: "folder-outline",
+        title: "Open file",
+        detail: "Pick a script from anywhere",
+        run: |shell, window, cx| shell.ask_open(window, cx),
+    },
+    Command {
+        icon: "close",
+        title: "Close tab",
+        detail: "Close the focused editor tab",
+        run: |shell, window, cx| {
+            if let Some(id) = shell.active().map(Tab::id) {
+                shell.close(id, window, cx);
+            }
+        },
+    },
+    Command {
+        icon: "history",
+        title: "Reopen closed tab",
+        detail: "Bring the last closed file back",
+        run: |shell, window, cx| shell.reopen(window, cx),
+    },
+    Command {
+        icon: "content-copy",
+        title: "Copy script",
+        detail: "Copy the whole focused script",
+        run: |shell, _, cx| shell.copy(cx),
+    },
+    Command {
+        icon: "theme-light-dark",
+        title: "Switch theme",
+        detail: "Change between light and dark",
+        run: |_, _, cx| swap_look(cx),
+    },
+];
+
+/// Jump hints being shown.
+struct Jump {
+    editor: Entity<Editor>,
+    targets: Vec<jump::Target>,
+    typed: String,
+    _events: [Subscription; 2],
+}
+
+/// The output with only its two titles showing.
+const CLOSED_OUTPUT: f32 = 34.;
 
 struct Tab {
     buffer: Entity<Buffer>,
@@ -160,6 +297,10 @@ pub struct Shell {
     menu: Option<Menu>,
     sidebar_width: f32,
     output_height: f32,
+    /// How high it was before it was closed.
+    open_output: f32,
+    palette: Option<Entity<Palette>>,
+    jump: Option<Jump>,
     split_share: f32,
     link: Link,
     clients: Vec<Client>,
@@ -198,6 +339,8 @@ impl Shell {
             this.go_to(buffer.entity_id(), *at, window, cx)
         })
         .detach();
+        cx.subscribe(&output, |this, _, _: &Shown, cx| this.open_output(cx))
+            .detach();
         let settings = cx.new(|_| SettingsPage);
         cx.subscribe(&settings, |this, _, event, cx| match event {
             SettingsEvent::ScriptsFolder => {
@@ -272,6 +415,13 @@ impl Shell {
             menu: None,
             sidebar_width: state.sidebar,
             output_height: state.output,
+            open_output: if state.output > CLOSED_OUTPUT + 20. {
+                state.output
+            } else {
+                State::default().output
+            },
+            palette: None,
+            jump: None,
             split_share: state.split,
             link,
             clients: Vec::new(),
@@ -1057,6 +1207,183 @@ impl Shell {
         cx.notify();
     }
 
+    // The palette and what only it has
+
+    fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_some() {
+            self.close_palette(window, cx);
+            return;
+        }
+        self.picker_open = false;
+        self.menu = None;
+        let palette = cx.new(|cx| Palette::new(COMMANDS, self.sidebar.clone(), window, cx));
+        cx.subscribe_in(&palette, window, |this, _, event, window, cx| {
+            this.close_palette(window, cx);
+            match event {
+                PaletteEvent::Closed => {}
+                PaletteEvent::Chosen(Choice::File(path)) => this.open(path.clone(), window, cx),
+                PaletteEvent::Chosen(Choice::Command(command)) => {
+                    this.page = Page::Editor;
+                    this.focus_editor(window, cx);
+                    (command.run)(this, window, cx);
+                }
+            }
+        })
+        .detach();
+        window.focus(&palette.focus_handle(cx), cx);
+        self.palette = Some(palette);
+        cx.notify();
+    }
+
+    fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(palette) = self.palette.take() else {
+            return;
+        };
+        // Unless something else took the cursor.
+        if palette.focus_handle(cx).is_focused(window) {
+            window.focus(&self.focus, cx);
+            if self.page == Page::Editor {
+                self.focus_editor(window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn open_output(&mut self, cx: &mut Context<Self>) {
+        if self.output_height <= CLOSED_OUTPUT + 20. {
+            self.output_height = self.open_output;
+            self.remember(cx);
+            cx.notify();
+        }
+    }
+
+    fn toggle_output(&mut self, page: output::Page, cx: &mut Context<Self>) {
+        let open = self.output_height > CLOSED_OUTPUT + 20.;
+        if open && self.output.read(cx).page() == page {
+            self.open_output = self.output_height;
+            self.output_height = CLOSED_OUTPUT;
+            self.remember(cx);
+            cx.notify();
+        } else {
+            self.output.update(cx, |output, cx| output.show(page, cx));
+            self.open_output(cx);
+        }
+    }
+
+    fn search(&mut self, how: &Deploy, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pane) = self.panes.get(self.pane) {
+            pane.search.update(cx, |search, cx| {
+                search.deploy(how, None, window, cx);
+            });
+        }
+    }
+
+    /// Puts double quotes around what is selected, or an empty pair at the cursor.
+    fn surround(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor().cloned() else {
+            return;
+        };
+        editor.update(cx, |editor, cx| {
+            let snapshot = editor.display_snapshot(cx);
+            let selections = editor.selections.all::<Point>(&snapshot);
+            if selections.iter().all(|selection| selection.is_empty()) {
+                editor.transact(window, cx, |editor, window, cx| {
+                    editor.insert("\"\"", window, cx);
+                    editor.move_left(&editing::MoveLeft, window, cx);
+                });
+                return;
+            }
+            let edits: Vec<_> = selections
+                .iter()
+                .filter(|selection| !selection.is_empty())
+                .flat_map(|selection| [selection.start, selection.end])
+                .map(|at| (at..at, "\""))
+                .collect();
+            let buffer = snapshot.buffer_snapshot();
+            let inside: Vec<_> = selections
+                .iter()
+                .map(|selection| {
+                    buffer.anchor_after(selection.start)..buffer.anchor_before(selection.end)
+                })
+                .collect();
+            editor.transact(window, cx, |editor, window, cx| {
+                editor.edit(edits, cx);
+                editor.change_selections(Default::default(), window, cx, |selections| {
+                    selections.select_anchor_ranges(inside)
+                });
+            });
+        });
+    }
+
+    fn start_jump(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_jump(cx);
+        let Some(editor) = self.editor().cloned() else {
+            return;
+        };
+        let targets = editor.update(cx, |editor, cx| {
+            let targets = jump::targets(editor, window, cx);
+            if !targets.is_empty() {
+                jump::show(editor, &targets, cx);
+            }
+            targets
+        });
+        if targets.is_empty() {
+            return;
+        }
+        let this = cx.weak_entity();
+        let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            cx.stop_propagation();
+            let key = event.keystroke.key.clone();
+            this.update(cx, |this, cx| this.jump_key(&key, window, cx))
+                .ok();
+        });
+        let moved = cx.subscribe(&editor, |this, _, event: &EditorEvent, cx| {
+            if matches!(
+                event,
+                EditorEvent::ScrollPositionChanged { .. }
+                    | EditorEvent::SelectionsChanged { .. }
+                    | EditorEvent::BufferEdited
+                    | EditorEvent::Blurred
+            ) {
+                this.end_jump(cx);
+            }
+        });
+        self.jump = Some(Jump {
+            editor,
+            targets,
+            typed: String::new(),
+            _events: [keys, moved],
+        });
+    }
+
+    fn jump_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(jump) = &mut self.jump else { return };
+        jump.typed.push_str(key);
+        jump.targets
+            .retain(|target| target.letters.starts_with(&jump.typed));
+        match jump.targets.as_slice() {
+            [target] if target.letters == jump.typed => {
+                let (editor, at) = (jump.editor.clone(), target.at);
+                self.end_jump(cx);
+                editor.update(cx, |editor, cx| {
+                    editor.change_selections(Default::default(), window, cx, |selections| {
+                        selections.select_anchor_ranges([at..at])
+                    })
+                });
+            }
+            [] => self.end_jump(cx),
+            left => jump
+                .editor
+                .update(cx, |editor, cx| jump::show(editor, left, cx)),
+        }
+    }
+
+    fn end_jump(&mut self, cx: &mut Context<Self>) {
+        if let Some(jump) = self.jump.take() {
+            jump.editor.update(cx, jump::hide);
+        }
+    }
+
     // The action bar
 
     fn save_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1607,8 +1934,10 @@ impl Shell {
                                 .child(icon("alert-outline", 12., hex))
                                 .child(label(problems.len().to_string(), 11., hex))
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.output
-                                        .update(cx, |output, cx| output.show_problems(cx));
+                                    this.output.update(cx, |output, cx| {
+                                        output.show(output::Page::Problems, cx)
+                                    });
+                                    this.open_output(cx);
                                 })),
                         )
                     }),
@@ -2062,6 +2391,10 @@ impl Render for Shell {
                     this.toggle_settings(window, cx);
                 }
             }))
+            .on_action(
+                cx.listener(|this, _: &OpenPalette, window, cx| this.toggle_palette(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &JumpHints, window, cx| this.start_jump(window, cx)))
             .on_action(cx.listener(|_, _: &Bigger, _, cx| zoom(1, cx)))
             .on_action(cx.listener(|_, _: &Smaller, _, cx| zoom(-1, cx)))
             .on_action(cx.listener(|_, _: &NormalSize, _, cx| zoom(0, cx)))
@@ -2091,7 +2424,7 @@ impl Render for Shell {
                                 Edge::Output => {
                                     let height: f32 = (event.bounds.bottom() - at.y).into();
                                     let whole: f32 = event.bounds.size.height.into();
-                                    this.output_height = height.clamp(34., whole - 150.);
+                                    this.output_height = height.clamp(CLOSED_OUTPUT, whole - 150.);
                                 }
                                 Edge::Split => return,
                             }
@@ -2147,5 +2480,6 @@ impl Render for Shell {
             )
             .child(self.action_bar(cx))
             .children(self.menu.as_ref().map(Menu::element))
+            .children(self.palette.clone())
     }
 }

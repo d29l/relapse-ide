@@ -21,7 +21,7 @@ struct Line {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Page {
+pub enum Page {
     Problems,
     Output,
 }
@@ -39,6 +39,11 @@ pub struct Output {
 pub struct GoTo(pub Entity<Buffer>, pub Point);
 
 impl EventEmitter<GoTo> for Output {}
+
+/// One of the two pages was clicked.
+pub struct Shown;
+
+impl EventEmitter<Shown> for Output {}
 
 impl HasMenu for Output {
     fn menu(&mut self) -> &mut Option<Menu> {
@@ -70,8 +75,12 @@ impl Output {
         cx.notify();
     }
 
-    pub fn show_problems(&mut self, cx: &mut Context<Self>) {
-        self.page = Page::Problems;
+    pub fn page(&self) -> Page {
+        self.page
+    }
+
+    pub fn show(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.page = page;
         cx.notify();
     }
 
@@ -211,8 +220,8 @@ impl Output {
             .child(space(px(6.)))
             .child(label(count, 11., QUIET))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.page = page;
-                cx.notify();
+                this.show(page, cx);
+                cx.emit(Shown);
             }))
     }
 }
@@ -244,6 +253,7 @@ impl Render for Output {
         };
         div()
             .size_full()
+            .overflow_hidden()
             .flex()
             .flex_col()
             .bg(color(PANEL))

@@ -1845,7 +1845,6 @@ impl Shell {
                     ),
             )
             .child(div().flex_1())
-            .child(window_button("discord", "discord").tooltip(Tooltip::text(NOT_YET)))
             .child(
                 window_button("settings", "cog-outline")
                     .tooltip(Tooltip::text("Settings"))

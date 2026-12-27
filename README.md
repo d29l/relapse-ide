@@ -85,5 +85,5 @@ GPL-3.0-or-later (`LICENSE-GPL`). Included work by others:
 - Roblox types from luau-lsp: MIT. Help texts from Roblox's creator documentation: CC BY 4.0 (`app/languages/roblox`)
 - Open Sans and Liberation Mono: OFL 1.1. The minimap's font is made from Inconsolata (`dev/font`): OFL 1.1
 - The Relapse logo belongs to Relapse
-- Material Design Icons by Pictogrammers, some with thicker lines: Apache-2.0. Discord mark from Simple Icons: CC0
+- Material Design Icons by Pictogrammers, some with thicker lines: Apache-2.0.
 - `crates/relapse-sdk`, ported from vpu00000/relapse-sdk, and its `luau/` from RelapseGtk: GPL-3.0

@@ -6,7 +6,7 @@ use gpui::{
     Stateful, Styled as _, Svg, div, prelude::*, px, rgb, svg,
 };
 
-pub const UI_FONT: &str = "Selawik";
+pub const UI_FONT: &str = "Relapse Sans";
 
 pub const WHITE: u32 = 0xffffff;
 pub const BAR: u32 = 0xf3f6fa;

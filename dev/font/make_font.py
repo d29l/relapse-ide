@@ -27,4 +27,4 @@ def build(wght,style,slant):
     f['OS/2'].fsSelection=(0x20 if b else 0)|(1 if it else 0)|(0 if b or it else 0x40); f['head'].macStyle=(1 if b else 0)|(2 if it else 0)
     f['OS/2'].xAvgCharWidth=adv; f['hhea'].advanceWidthMax=adv; f['post'].isFixedPitch=1; f['post'].italicAngle=-slant
     f.save(f'{out}/RelapseMono-{style.replace(" ","")}.ttf')
-for a in ((460,'Regular',0),(460,'Italic',10),(700,'Bold',0),(700,'Bold Italic',10)): build(*a)
+for a in ((520,'Regular',0),(520,'Italic',10),(700,'Bold',0),(700,'Bold Italic',10)): build(*a)

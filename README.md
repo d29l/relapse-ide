@@ -43,6 +43,6 @@ GPL-3.0-or-later (`LICENSE-GPL`). Included work by others:
 
 - Zed: GPL-3.0-or-later, some crates Apache-2.0 (`LICENSE-APACHE`)
 - Luau rules from 4teapo/zed-luau and the grammar 4teapo/tree-sitter-luau: MIT
-- Selawik by Microsoft: OFL 1.1. Relapse Mono, made from Inconsolata (`dev/font`): OFL 1.1
+- Relapse Sans, made from Selawik by Microsoft, and Relapse Mono, made from Inconsolata (`dev/font`): OFL 1.1
 - Material Design Icons by Pictogrammers: Apache-2.0. Discord mark from Simple Icons: CC0
 - `helper/luau/session.luau` from RelapseGtk: GPL-3.0

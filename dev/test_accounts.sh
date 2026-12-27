@@ -3,12 +3,16 @@
 . "$root/dev/accounts.sh"
 target=$home/.local/state/relapsegtk/join-target.ini
 for name in Alt Broken Main Other; do account $name; done
-# The rows, from the bottom up.
+# The rows, from the bottom up. What ran when the panel opened comes first in it.
 other=893 main=859 broken=825 alt=791 act=1506 name=1256
 # menu <row> <entry's place below the mouse>
 menu() { drive rclick:$name,$1 wait:300 click:$((name + 20)),$(($1 + $2)) wait:200; }
 
-sleep 2.2; drive click:1190,1030 wait:400 click:$act,$alt
+open=1430,1030
+# scripts <account>: how many reached it
+scripts() { grep -c "ran $1 etherion.lua" "$out/games.log" || true; }
+all_scripts() { echo "$(scripts Alt) $(scripts Main) $(scripts Other)"; }
+sleep 2.2; drive click:$open wait:400 click:$act,$alt
 until_ 5 "launch" last_is "--profile Alt --no-launch-ui"
 until_ 5 "it runs" runs Alt
 drive click:$act,$broken; until_ 5 "a launcher that fails" last_is "--profile Broken --no-launch-ui"
@@ -17,10 +21,27 @@ drive click:$act,$main wait:300 click:$act,$other
 until_ 5 "two more" eval 'runs Main && runs Other'
 sleep 1.5; shot running
 
-menu $alt 28
+drive click:$name,$main wait:300 key:f5 wait:700; shot picked
+[ "$(all_scripts)" = "0 1 0" ] || fail "picked Main, but scripts went to: $(all_scripts)"
+ok "a click on a running account sends scripts there, and only there"
+main=825 other=859 broken=893
+drive click:$open wait:400; shot reopened; drive click:$name,$broken wait:300 key:escape wait:200 key:f5 wait:700
+[ "$(all_scripts)" = "0 2 0" ] || fail "a stopped account was picked: $(all_scripts)"
+ok "one that doesn't run can't be picked"
+drive click:$open wait:400 click:$act,$main; until_ 9 "the picked one stops" gone Main
+sleep 1; drive key:escape wait:200 key:f5 wait:700; shot away
+[ "$(all_scripts)" = "0 2 0" ] || fail "scripts went to another account: $(all_scripts)"
+ok "then scripts go nowhere"
+drive click:$open wait:400 click:$act,893; until_ 5 "it runs again" runs Main
+sleep 1.5; drive key:escape wait:200 key:f5 wait:700
+[ "$(all_scripts)" = "0 3 0" ] || fail "it isn't the target again: $(all_scripts)"
+ok "and it gets them again"
+drive click:$open wait:400
+
+menu $alt 12
 until_ 9 "the server of a running account" grep -qx "job=0da8e4ed-0000-4000-8000-000000000001" "$target"
 sleep 0.5; shot captured
-menu $main 53
+menu $main 28
 until_ 12 "relaunch into it" last_is "--profile Main --no-launch-ui -- roblox://placeId=42&gameInstanceId=0da8e4ed-0000-4000-8000-000000000001"
 until_ 5 "it runs" runs Main
 

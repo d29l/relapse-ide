@@ -2,7 +2,7 @@
 # Run with MOCK= and APPENV=RELAPSE_IDE_ATTACH_WAIT=3.
 . "$root/dev/accounts.sh"
 for name in Main Never Slow; do account $name; done
-sleep 2.2; drive click:1190,1030 wait:400 click:1246,992; sleep 1; shot nowhere
+sleep 2.2; drive click:1430,1030 wait:400 click:1246,992; sleep 1; shot nowhere
 [ ! -s "$launched" ] || fail "launched all without a game to join"
 ok "Launch all wants a game to join"
 

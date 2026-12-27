@@ -18,7 +18,7 @@ use language::{Bias, Buffer, BufferEvent, DiskState, LineEnding, Point};
 use project::Project;
 use relapse_sdk::{
     discovery,
-    link::{Event, Link, Running},
+    link::{Event, Link},
 };
 use search::{BufferSearchBar, buffer_search::Deploy};
 use smol::channel::Receiver;
@@ -186,7 +186,7 @@ static COMMANDS: &[Command] = &[
     Command {
         icon: "account-multiple-outline",
         title: "Accounts",
-        detail: "Launch, stop and join games",
+        detail: "Pick where scripts run, launch, stop and join games",
         run: |shell, window, cx| shell.open_accounts(window, cx),
     },
     Command {
@@ -344,10 +344,6 @@ pub struct Shell {
     split_share: f32,
     link: Rc<Link>,
     accounts: Entity<Accounts>,
-    clients: Vec<Running>,
-    /// The picked client's id. Kept while it is away, so a reload doesn't move the target.
-    target: Option<PathBuf>,
-    picker_open: bool,
     /// Whether the accounts panel was open when its button was pressed.
     accounts_were_open: bool,
     focus: FocusHandle,
@@ -412,10 +408,6 @@ impl Shell {
             window,
             |this, accounts, event, window, cx| match event {
                 AccountsEvent::Say(level, text) => this.say(level, text, cx),
-                AccountsEvent::RunHere(client) => {
-                    this.target = Some(client.clone());
-                    cx.notify();
-                }
                 AccountsEvent::Closed => {
                     let focus = accounts.focus_handle(cx);
                     if focus.contains_focused(window, cx) || window.focused(cx).is_none() {
@@ -493,9 +485,6 @@ impl Shell {
             split_share: state.split,
             link,
             accounts,
-            clients: Vec::new(),
-            target: None,
-            picker_open: false,
             accounts_were_open: false,
             focus,
             window: (state.window, state.maximized),
@@ -1352,7 +1341,6 @@ impl Shell {
             self.close_palette(window, cx);
             return;
         }
-        self.picker_open = false;
         self.menu = None;
         let palette = cx.new(|cx| Palette::new(COMMANDS, self.sidebar.clone(), window, cx));
         cx.subscribe_in(&palette, window, |this, _, event, window, cx| {
@@ -1637,25 +1625,10 @@ impl Shell {
         }
     }
 
-    fn target(&self) -> Option<&Running> {
-        match &self.target {
-            Some(id) => self.clients.iter().find(|client| &client.id == id),
-            None => self
-                .clients
-                .iter()
-                .find(|client| client.ready)
-                .or_else(|| self.clients.first()),
-        }
-    }
-
     fn execute(&mut self, cx: &mut Context<Self>) {
-        let Some(client) = self.target().cloned() else {
-            let text = if self.target.is_some() {
-                "That client is gone. Pick another one."
-            } else {
-                "No Relapse client is running."
-            };
-            self.say("warn", text, cx);
+        let accounts = self.accounts.read(cx);
+        let Some(client) = accounts.target().cloned() else {
+            self.say("warn", &accounts.no_target(), cx);
             return;
         };
         if !client.ready {
@@ -1692,14 +1665,9 @@ impl Shell {
 
     fn on_relapse(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
-            Event::Clients(clients) => {
-                if self.clients != clients {
-                    self.accounts
-                        .update(cx, |accounts, cx| accounts.set_clients(&clients, cx));
-                    self.clients = clients;
-                    cx.notify();
-                }
-            }
+            Event::Clients(clients) => self
+                .accounts
+                .update(cx, |accounts, cx| accounts.set_clients(clients, cx)),
             Event::Sent {
                 profile,
                 result: Ok(()),
@@ -2262,29 +2230,40 @@ impl Shell {
         cx.notify();
     }
 
-    /// Esc closes the open list and does nothing else.
-    fn close_picker(&mut self, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.picker_open) {
-            cx.stop_propagation();
-            cx.notify();
-        }
-    }
-
     pub fn open_accounts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.picker_open = false;
         self.accounts
             .update(cx, |accounts, cx| accounts.open(window, cx));
     }
 
+    /// Where Execute sends the script. Opens the accounts.
     fn accounts_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let accounts = self.accounts.read(cx);
-        let (running, all) = accounts.count();
         let open = accounts.is_open();
-        flat("accounts", "account-multiple-outline", "Accounts")
-            .when(open, |button| button.bg(color(HOVER)))
-            .when(all > 0, |button| {
-                button.child(label(format!("{running}/{all}"), 11., QUIET))
+        let (name, dot, state) =
+            accounts
+                .shown()
+                .unwrap_or(("No account running".into(), HANDLE, ""));
+        div()
+            .id("accounts")
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(28.))
+            .pl(px(10.))
+            .pr(px(8.))
+            .gap(px(6.))
+            .rounded(px(5.))
+            .border_1()
+            .border_color(color(LINE))
+            .bg(color(if open { HOVER } else { RAISED }))
+            .cursor_pointer()
+            .hover(|style| style.bg(color(HOVER)))
+            .child(div().flex_none().size(px(5.)).rounded_full().bg(color(dot)))
+            .child(semibold(name, 11., STRONG).max_w(px(180.)).truncate())
+            .when(!state.is_empty(), |button| {
+                button.child(label(state, 11., NORMAL))
             })
+            .child(icon("chevron-down", 14., QUIET))
             .capture_any_mouse_down(
                 cx.listener(move |this, _, _, _| this.accounts_were_open = open),
             )
@@ -2293,139 +2272,6 @@ impl Shell {
                 if !this.accounts_were_open {
                     this.open_accounts(window, cx);
                 }
-            }))
-    }
-
-    fn client_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (dot, name, state): (Paint, SharedString, SharedString) = match self.target() {
-            Some(client) if client.ready => (READY, client.profile.clone().into(), "Ready".into()),
-            Some(client) => (
-                WARNING,
-                client.profile.clone().into(),
-                "Not in a game yet".into(),
-            ),
-            None if self.clients.is_empty() => {
-                (QUIET, "No clients".into(), "Click to refresh".into())
-            }
-            None => (QUIET, "Client gone".into(), "Pick another".into()),
-        };
-        div()
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(px(28.))
-            .rounded(px(5.))
-            .border_1()
-            .border_color(color(LINE))
-            .bg(color(RAISED))
-            .child(
-                div()
-                    .id("clients")
-                    .flex()
-                    .items_center()
-                    .h_full()
-                    .pl(px(10.))
-                    .pr(px(8.))
-                    .gap(px(4.))
-                    .rounded_l(px(4.))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(color(HOVER)))
-                    .child(div().size(px(5.)).rounded_full().bg(color(dot)))
-                    .child(space(px(2.)))
-                    .child(semibold(name, 11., STRONG))
-                    .child(label(state, 11., NORMAL))
-                    .child(space(px(1.)))
-                    .child(icon("chevron-down", 14., QUIET))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.link.refresh();
-                        this.picker_open = !this.picker_open && !this.clients.is_empty();
-                        cx.notify();
-                    })),
-            )
-            .child(
-                div()
-                    .id("refresh")
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .w(px(30.))
-                    .h_full()
-                    .border_l_1()
-                    .border_color(color(LINE))
-                    .rounded_r(px(4.))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(color(HOVER)))
-                    .child(icon("refresh", 14., NORMAL))
-                    .on_click(cx.listener(|this, _, _, _| this.link.refresh())),
-            )
-            .when(self.picker_open && !self.clients.is_empty(), |picker| {
-                picker.child(deferred(self.client_menu(cx)))
-            })
-    }
-
-    fn client_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let target = self.target().map(|client| client.id.clone());
-        let rows: Vec<_> = self
-            .clients
-            .iter()
-            .enumerate()
-            .map(|(index, client)| {
-                let id = client.id.clone();
-                let picked = target.as_ref() == Some(&id);
-                div()
-                    .id(("client", index))
-                    .flex()
-                    .items_center()
-                    .h(px(28.))
-                    .px(px(8.))
-                    .gap(px(8.))
-                    .rounded(px(4.))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(color(HOVER)))
-                    .child(div().size(px(5.)).rounded_full().bg(color(if client.ready {
-                        READY
-                    } else {
-                        WARNING
-                    })))
-                    .child(semibold(client.profile.clone(), 11., STRONG))
-                    .child(label(
-                        if client.ready {
-                            "Ready"
-                        } else {
-                            "Not in a game yet"
-                        },
-                        11.,
-                        QUIET,
-                    ))
-                    .child(div().flex_1())
-                    .when(picked, |row| row.child(icon("check", 14., ACCENT)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.target = Some(id.clone());
-                        this.picker_open = false;
-                        cx.notify();
-                    }))
-            })
-            .collect();
-        div()
-            .id("client-menu")
-            .occlude()
-            .absolute()
-            .bottom(px(32.))
-            .right_0()
-            .w(px(240.))
-            .max_h(px(320.))
-            .overflow_y_scroll()
-            .p(px(4.))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(color(OUTLINE))
-            .bg(color(POPUP))
-            .shadow_md()
-            .children(rows)
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.picker_open = false;
-                cx.notify();
             }))
     }
 
@@ -2457,8 +2303,6 @@ impl Shell {
             .child(div().w(px(1.)).h_full().bg(color(LINE)))
             .child(space(px(7.)))
             .child(self.accounts_button(cx))
-            .child(space(px(7.)))
-            .child(self.client_picker(cx))
             .child(space(px(8.)))
             .child(
                 div()
@@ -2479,7 +2323,7 @@ impl Shell {
                     .child(semibold("Execute", 11., ACCENT))
                     .on_click(cx.listener(|this, _, _, cx| this.execute(cx))),
             )
-            // In the corner of the window: its button moves with the name in the picker.
+            // In the corner of the window: its button changes width with the name.
             .when(self.accounts.read(cx).is_open(), |bar| {
                 bar.child(deferred(
                     div()
@@ -2541,12 +2385,6 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|this, _: &Settings, window, cx| this.toggle_settings(window, cx)),
             )
-            .capture_action(cx.listener(|this, _: &editor::actions::Cancel, _, cx| {
-                this.close_picker(cx);
-            }))
-            .capture_action(cx.listener(|this, _: &::menu::Cancel, _, cx| {
-                this.close_picker(cx);
-            }))
             .on_action(cx.listener(|this, _: &::menu::Cancel, window, cx| {
                 if this.page == Page::Settings {
                     this.toggle_settings(window, cx);

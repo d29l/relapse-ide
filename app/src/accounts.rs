@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The accounts panel above the action bar: start, stop and join games.
+//! The accounts panel above the action bar: where scripts run, and starting, stopping and joining games.
 
 use std::{
     collections::HashMap,
@@ -40,11 +40,10 @@ const LEAVE_WAIT: Duration = Duration::from_millis(800);
 /// How long a launched game may take until Relapse is in it.
 const ATTACH_WAIT: Duration = Duration::from_secs(75);
 const LOOK_EVERY: Duration = Duration::from_secs(2);
+const NOT_RUNNING: &str = "Not running";
 
 pub enum AccountsEvent {
     Say(&'static str, String),
-    /// Scripts should go to this client.
-    RunHere(PathBuf),
     Closed,
 }
 
@@ -80,7 +79,12 @@ struct Naming {
 pub struct Accounts {
     link: Rc<Link>,
     clients: Vec<Running>,
+    /// The account picked for scripts. Kept while it is away, so they never go to another one.
+    picked: Option<String>,
     accounts: Vec<Account>,
+    /// What ran when the panel opened is listed first. Not updated while it's open: rows must
+    /// not move under the mouse.
+    first: Vec<String>,
     doing: HashMap<String, Doing>,
     /// Why there is no list.
     trouble: Option<SharedString>,
@@ -194,7 +198,9 @@ impl Accounts {
         Self {
             link,
             clients: Vec::new(),
+            picked: None,
             accounts: Vec::new(),
+            first: Vec::new(),
             doing: HashMap::new(),
             trouble: None,
             queue: None,
@@ -215,9 +221,94 @@ impl Accounts {
     }
 
     /// How many run, and how many there are.
-    pub fn count(&self) -> (usize, usize) {
+    fn count(&self) -> (usize, usize) {
         let running = self.accounts.iter().filter(|account| account.running);
         (running.count(), self.accounts.len())
+    }
+
+    /// Where scripts go. A picked account that is away has no client, and no other one steps in.
+    pub fn target(&self) -> Option<&Running> {
+        match &self.picked {
+            Some(name) => self.client(name),
+            None => self
+                .clients
+                .iter()
+                .find(|client| client.ready)
+                .or_else(|| self.clients.first()),
+        }
+    }
+
+    /// Why there is no target.
+    pub fn no_target(&self) -> String {
+        match self.shown() {
+            None => "No account is running. Launch one from the list next to Execute.".into(),
+            Some((name, _, NOT_RUNNING)) => {
+                format!("{name} isn't running. Launch it, or pick another one next to Execute.")
+            }
+            Some((name, _, state)) => {
+                format!(
+                    "{name} can't take scripts right now: {}.",
+                    state.to_lowercase()
+                )
+            }
+        }
+    }
+
+    /// What the button shows: the target, or else what is about to become it.
+    pub fn shown(&self) -> Option<(SharedString, Paint, &'static str)> {
+        let name = self
+            .picked
+            .as_deref()
+            .or_else(|| self.target().map(|client| client.profile.as_str()))
+            .or_else(|| {
+                let mut accounts = self.accounts.iter();
+                let coming = accounts.find(|account| {
+                    account.running || self.doing.get(&account.name) == Some(&Doing::Launching)
+                })?;
+                Some(coming.name.as_str())
+            })?;
+        let (dot, state) = self.state(name);
+        Some((name.to_owned().into(), dot, state))
+    }
+
+    fn state(&self, name: &str) -> (Paint, &'static str) {
+        let client = self.client(name);
+        match self.doing.get(name) {
+            Some(Doing::Waiting) => (HANDLE, "Waiting"),
+            Some(Doing::Launching) => (WARNING, "Launching"),
+            Some(Doing::Stopping) => (WARNING, "Stopping"),
+            None if client.is_some_and(|client| client.ready) => (READY, "In game"),
+            None if self.runs(name) => (WARNING, "Starting"),
+            None => (HANDLE, NOT_RUNNING),
+        }
+    }
+
+    fn account(&self, name: &str) -> Option<&Account> {
+        self.accounts.iter().find(|account| account.name == name)
+    }
+
+    fn runs(&self, name: &str) -> bool {
+        self.client(name).is_some() || self.account(name).is_some_and(|account| account.running)
+    }
+
+    /// The names in the list: every account, and clients that run without a listed one.
+    fn listed(&self) -> Vec<String> {
+        let clients = self.clients.iter().map(|client| &client.profile);
+        let mut names: Vec<String> = self
+            .accounts
+            .iter()
+            .map(|account| &account.name)
+            .chain(clients.filter(|name| self.account(name).is_none()))
+            .cloned()
+            .collect();
+        // Stable: the rest stays in order.
+        names.sort_by_key(|name| !self.first.contains(name));
+        names
+    }
+
+    fn pick(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.picked = Some(name.to_owned());
+        self.close(cx);
     }
 
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -225,6 +316,11 @@ impl Accounts {
         // RelapseGtk or Lapse may have changed it.
         self.target = Target::load();
         self.show_target(window, cx);
+        self.first.clear();
+        let mut first = self.listed();
+        first.retain(|name| self.runs(name));
+        self.first = first;
+        self.link.refresh();
         self.look(cx);
         window.focus(&self.focus, cx);
         cx.notify();
@@ -239,10 +335,12 @@ impl Accounts {
         cx.notify();
     }
 
-    pub fn set_clients(&mut self, clients: &[Running], cx: &mut Context<Self>) {
-        self.clients = clients.to_vec();
-        self.look(cx);
-        cx.notify();
+    pub fn set_clients(&mut self, clients: Vec<Running>, cx: &mut Context<Self>) {
+        if self.clients != clients {
+            self.clients = clients;
+            self.look(cx);
+            cx.notify();
+        }
     }
 
     fn found(&mut self, found: Found, cx: &mut Context<Self>) {
@@ -274,7 +372,7 @@ impl Accounts {
     }
 
     fn data_dir(&self, name: &str) -> Option<PathBuf> {
-        let account = self.accounts.iter().find(|account| account.name == name)?;
+        let account = self.account(name)?;
         account.broken.is_none().then(|| account.data_dir.clone())
     }
 
@@ -678,6 +776,15 @@ impl Accounts {
         });
         match done {
             Ok(()) => {
+                if let Purpose::Rename(name) = &naming.purpose
+                    && !typed.is_empty()
+                {
+                    // It stays picked, and where it is in the list.
+                    let known = self.first.iter_mut().chain(&mut self.picked);
+                    known
+                        .filter(|known| *known == name)
+                        .for_each(|known| known.clone_from(&typed));
+                }
                 self.look(cx);
                 self.naming = None;
                 window.focus(&self.focus, cx);
@@ -721,8 +828,10 @@ impl Accounts {
             });
             let removed = removed.await;
             this.update(cx, |this, cx| {
-                if let Err(error) = removed {
-                    this.say("error", format!("Can't remove {name}: {error}"), cx);
+                match removed {
+                    Ok(_) if this.picked.as_ref() == Some(&name) => this.picked = None,
+                    Ok(_) => {}
+                    Err(error) => this.say("error", format!("Can't remove {name}: {error}"), cx),
                 }
                 this.look(cx);
             })
@@ -738,15 +847,14 @@ impl Accounts {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(account) = self.accounts.iter().find(|account| account.name == name) else {
+        let Some(account) = self.account(name) else {
             return;
         };
         if account.broken.is_some() {
             return;
         }
         let running = account.running || self.doing.contains_key(name);
-        let client = self.client(name);
-        let (here, ready) = (client.is_some(), client.is_some_and(|client| client.ready));
+        let ready = self.client(name).is_some_and(|client| client.ready);
         let this = cx.entity().downgrade();
         type Run = fn(&mut Accounts, &str, &mut Window, &mut Context<Accounts>);
         let act = |run: Run| {
@@ -756,11 +864,6 @@ impl Accounts {
                     .ok();
             }
         };
-        let run_here = act(|this, name, _, cx| {
-            if let Some(client) = this.client(name) {
-                cx.emit(AccountsEvent::RunHere(client.id.clone()));
-            }
-        });
         let join = act(|this, name, _, cx| this.join_server_of(name, cx));
         let relaunch = act(|this, name, _, cx| this.relaunch(name, cx));
         let rename = act(|this, name, window, cx| {
@@ -769,12 +872,10 @@ impl Accounts {
         let remove = act(|this, name, window, cx| this.remove(name, window, cx));
         self.open_menu(at, window, cx, move |menu| {
             if running {
-                menu.when(here, |menu| menu.entry("Run scripts here", None, run_here))
-                    .when(ready, |menu| {
-                        menu.entry("Launch the others into its server", None, join)
-                    })
-                    .when(here, |menu| menu.separator())
-                    .entry("Relaunch", None, relaunch)
+                menu.when(ready, |menu| {
+                    menu.entry("Launch the others into its server", None, join)
+                })
+                .entry("Relaunch", None, relaunch)
             } else {
                 menu.entry("Rename", None, rename)
                     .entry("Move to trash", None, remove)
@@ -784,22 +885,31 @@ impl Accounts {
 
     // Drawing
 
-    fn row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let account = &self.accounts[index];
-        let name = account.name.clone();
+    fn row(
+        &self,
+        index: usize,
+        name: String,
+        target: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let runs = self.runs(&name);
+        let account = self.account(&name);
         if let Some(naming) = &self.naming
             && matches!(&naming.purpose, Purpose::Rename(old) if *old == name)
         {
             return self.name_box(naming, cx).into_any_element();
         }
-        if let Some(error) = &account.broken {
+        if let Some(error) = account.and_then(|account| account.broken.as_ref())
+            && !runs
+        {
             return div()
                 .id(("broken", index))
                 .flex()
                 .flex_none()
                 .items_center()
                 .h(px(34.))
-                .px(px(10.))
+                .pl(px(26.))
+                .pr(px(10.))
                 .gap(px(6.))
                 .child(icon("alert-circle-outline", 11., WARNING).ml(px(-3.)))
                 .child(semibold(name, 11., STRONG))
@@ -812,25 +922,20 @@ impl Accounts {
                 .tooltip(Tooltip::text(error.clone()))
                 .into_any_element();
         }
-        let ready = self.client(&name).is_some_and(|client| client.ready);
+        // One that isn't in the list, or whose settings can't be read, can only be picked.
+        let account = account.filter(|account| account.broken.is_none());
+        let known = account.is_some();
         let doing = self.doing.get(&name).copied();
-        let (dot, state) = match doing {
-            Some(Doing::Waiting) => (HANDLE, "Waiting"),
-            Some(Doing::Launching) => (WARNING, "Launching"),
-            Some(Doing::Stopping) => (WARNING, "Stopping"),
-            None if ready => (READY, "In game"),
-            None if account.running => (WARNING, "Starting"),
-            None => (HANDLE, ""),
-        };
+        let (dot, state) = self.state(&name);
         let busy = matches!(doing, Some(Doing::Launching | Doing::Stopping));
-        let stops = account.running || doing == Some(Doing::Waiting);
+        let stops = account.is_some_and(|account| account.running) || doing == Some(Doing::Waiting);
+        let picked = target == Some(name.as_str());
         let username = account
-            .names
-            .as_ref()
+            .and_then(|account| account.names.as_ref())
             .map(|names| names.username.clone())
             .filter(|username| *username != name);
         let group = SharedString::from(format!("account-{index}"));
-        let (menus, dots, acts) = (name.clone(), name.clone(), name.clone());
+        let (menus, dots, acts, picks) = (name.clone(), name.clone(), name.clone(), name.clone());
         div()
             .id(("account", index))
             .group(group.clone())
@@ -838,11 +943,21 @@ impl Accounts {
             .flex_none()
             .items_center()
             .h(px(34.))
-            .pl(px(10.))
+            .pl(px(6.))
             .pr(px(5.))
             .gap(px(6.))
             .rounded(px(5.))
             .hover(|style| style.bg(color(ROW_HOVER)))
+            .when(runs, |row| {
+                row.cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick(&picks, cx)))
+            })
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(14.))
+                    .when(picked, |tick| tick.child(icon("check", 14., ACCENT))),
+            )
             .child(
                 div()
                     .flex_none()
@@ -853,8 +968,11 @@ impl Accounts {
             )
             .child(
                 div()
+                    .id("who")
+                    .when(runs, |who| who.tooltip(Tooltip::text("Run scripts here")))
                     .flex()
                     .flex_1()
+                    .h_full()
                     .min_w_0()
                     .items_center()
                     .gap(px(6.))
@@ -865,17 +983,22 @@ impl Accounts {
                         }),
                     ),
             )
-            .child(
-                icon_button(("more", index), "dots-horizontal", 24., 14., NORMAL)
-                    .invisible()
-                    .group_hover(group, |style| style.visible())
-                    .on_click(
-                        cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                            this.row_menu(&dots, event.position(), window, cx)
-                        }),
-                    ),
-            )
-            .child(label(state, 11., QUIET))
+            .when(known, |row| {
+                row.child(
+                    icon_button(("more", index), "dots-horizontal", 24., 14., NORMAL)
+                        .invisible()
+                        .group_hover(group, |style| style.visible())
+                        .on_click(cx.listener(
+                            move |this, event: &gpui::ClickEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.row_menu(&dots, event.position(), window, cx)
+                            },
+                        )),
+                )
+            })
+            .when(runs || doing.is_some(), |row| {
+                row.child(label(state, 11., QUIET).flex_none())
+            })
             .child(
                 div()
                     .id("act")
@@ -886,23 +1009,28 @@ impl Accounts {
                     .w(px(62.))
                     .h(px(24.))
                     .rounded(px(5.))
-                    .border_1()
-                    .border_color(color(OUTLINE))
-                    .bg(color(RAISED))
-                    .when(busy, |button| button.opacity(0.5))
-                    .when(!busy, |button| {
+                    .when(known, |button| {
                         button
-                            .cursor_pointer()
-                            .hover(|style| style.bg(color(HOVER)))
+                            .border_1()
+                            .border_color(color(OUTLINE))
+                            .bg(color(RAISED))
+                            .when(busy, |button| button.opacity(0.5).cursor_default())
+                            .when(!busy, |button| {
+                                button
+                                    .cursor_pointer()
+                                    .hover(|style| style.bg(color(HOVER)))
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if stops {
-                                    this.stop(&acts, cx)
-                                } else {
-                                    this.launch(&acts, cx)
+                                // The row would pick the account.
+                                cx.stop_propagation();
+                                match (busy, stops) {
+                                    (true, _) => {}
+                                    (_, true) => this.stop(&acts, cx),
+                                    (_, false) => this.launch(&acts, cx),
                                 }
                             }))
-                    })
-                    .child(semibold(if stops { "Stop" } else { "Launch" }, 11., NORMAL)),
+                            .child(semibold(if stops { "Stop" } else { "Launch" }, 11., NORMAL))
+                    }),
             )
             .on_mouse_down(
                 MouseButton::Right,
@@ -1056,8 +1184,15 @@ impl Render for Accounts {
             .as_ref()
             .filter(|naming| matches!(naming.purpose, Purpose::New))
             .map(|naming| self.name_box(naming, cx).into_any_element());
-        let rows: Vec<_> = (0..all).map(|index| self.row(index, cx)).collect();
-        let empty = all == 0 && new.is_none();
+        let target = self.target().map(|client| client.profile.as_str());
+        let target = self.picked.as_deref().or(target);
+        let rows: Vec<_> = self
+            .listed()
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| self.row(index, name, target, cx))
+            .collect();
+        let empty = self.trouble.is_some() || rows.is_empty() && new.is_none();
         div()
             .id("accounts-panel")
             .key_context("Accounts")

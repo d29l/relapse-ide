@@ -15,7 +15,7 @@ BOXES = {  # window coordinates in the reference, with room around the label; on
     "recent path": (33, 180, 100, 191), "New File": (33, 492, 95, 511),
     "line 1": (250, 118, 272, 132), "line 1 code": (293, 118, 308, 132), "line 38": (250, 784, 272, 796), "Lua": (242, 800, 264, 816), "UTF-8": (275, 800, 309, 816), "LF": (320, 800, 336, 816),
     "Problems": (262, 827, 318, 845), "Output": (385, 827, 429, 845), "Clear output": (1510, 827, 1544, 844),
-    "No clients": (1256, 995, 1312, 1015), "Click to refresh": (1314, 995, 1394, 1015), "Execute": (1489, 995, 1537, 1015),
+    "Execute": (1489, 995, 1537, 1015),
 }
 
 

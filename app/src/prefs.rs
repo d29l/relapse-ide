@@ -1,20 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The user's settings: a small file of our own, laid over assets/settings.json.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
-use gpui::{App, BorrowAppContext as _, Global};
+use gpui::{App, BorrowAppContext as _, Global, WindowAppearance};
+use language::LanguageRegistry;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use settings::SettingsStore;
+use theme::{GlobalTheme, SystemAppearance};
 
-use crate::{assets, state::write_whole};
+use crate::{assets, look::set_dark, state::write_whole};
 
 pub const FONT_SIZES: std::ops::RangeInclusive<u32> = 9..=28;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Prefs {
+    pub look: Look,
     pub font_size: u32,
     pub word_wrap: bool,
     pub minimap: bool,
@@ -27,6 +30,7 @@ pub struct Prefs {
 impl Default for Prefs {
     fn default() -> Self {
         Self {
+            look: Look::System,
             font_size: 13,
             word_wrap: false,
             minimap: true,
@@ -39,6 +43,31 @@ impl Default for Prefs {
 }
 
 impl Global for Prefs {}
+
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Look {
+    System,
+    Light,
+    Dark,
+}
+
+/// Keeps the parts that aren't told by the theme itself in step with it.
+pub fn watch_theme(languages: Arc<LanguageRegistry>, cx: &mut App) {
+    let follow = move |cx: &mut App| {
+        let theme = GlobalTheme::theme(cx).clone();
+        set_dark(!theme.appearance().is_light());
+        languages.set_theme(theme);
+    };
+    follow(cx);
+    cx.observe_global::<GlobalTheme>(follow).detach();
+}
+
+/// The desktop switched between light and dark.
+pub fn follow_system(appearance: WindowAppearance, cx: &mut App) {
+    *SystemAppearance::global_mut(cx) = SystemAppearance(appearance.into());
+    theme_settings::reload_theme(cx);
+}
 
 fn file() -> PathBuf {
     paths::config_dir().join("settings.json")
@@ -71,6 +100,11 @@ pub fn change(cx: &mut App, edit: impl FnOnce(&mut Prefs)) -> anyhow::Result<()>
 fn apply(prefs: &Prefs, cx: &mut App) {
     let mut settings: Value =
         serde_json::from_str(&assets::text("settings.json")).expect("built-in settings are JSON");
+    settings["theme"] = json!({
+        "mode": prefs.look,
+        "light": "Relapse Light",
+        "dark": "Relapse Dark",
+    });
     settings["buffer_font_size"] = json!(prefs.font_size);
     settings["soft_wrap"] = json!(if prefs.word_wrap {
         "editor_width"

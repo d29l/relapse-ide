@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The window: title bar, navigation and tabs, editors, action bar and footer.
+//! The window: title bar, navigation and tabs, editors and action bar.
 
 use std::{
     path::{Path, PathBuf},
@@ -237,6 +237,10 @@ impl Shell {
                     break;
                 }
             }
+        })
+        .detach();
+        cx.observe_window_appearance(window, |_, window, cx| {
+            prefs::follow_system(window.appearance(), cx)
         })
         .detach();
         cx.observe_window_bounds(window, |this, window, cx| this.measure(window, cx))
@@ -1272,7 +1276,7 @@ impl Shell {
             .pl(px(10.))
             .pr(px(5.))
             .border_b_1()
-            .border_color(color(0xf0f2f5))
+            .border_color(color(TITLE_LINE))
             .on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, _| {
                 if event.click_count == 2 {
                     window.zoom_window();
@@ -1280,6 +1284,10 @@ impl Shell {
                     window.start_window_move();
                 }
             })
+            .child(icon("relapse", 22., STRONG).w(px(22.)).h(px(18.3)))
+            .child(space(px(5.)))
+            .child(label("RELAPSE", 15., STRONG).font_weight(gpui::FontWeight::BOLD))
+            .child(space(px(12.)))
             .child(
                 div()
                     .flex()
@@ -1317,12 +1325,6 @@ impl Shell {
                             .child(label("BETA", 9.5, QUIET).font_weight(gpui::FontWeight::BOLD)),
                     ),
             )
-            .child(space(px(10.)))
-            .child(label("Relapse IDE", 13., STRONG))
-            .child(space(px(10.)))
-            .child(tick(13.))
-            .child(space(px(10.)))
-            .child(label("Early version", 12., NORMAL))
             .child(div().flex_1())
             .child(window_button("discord", "discord").tooltip(Tooltip::text(NOT_YET)))
             .child(
@@ -1331,7 +1333,7 @@ impl Shell {
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx))),
             )
             .child(space(px(5.)))
-            .child(div().w(px(1.)).h_full().bg(color(EDITOR)))
+            .child(div().w(px(1.)).h_full().bg(color(LINE)))
             .child(space(px(6.)))
             .child(
                 window_button("minimize", "window-minimize")
@@ -1465,7 +1467,7 @@ impl Shell {
                         .right(px(1.))
                         .h(px(2.))
                         .rounded_b(px(3.))
-                        .bg(color(0xe18496)),
+                        .bg(color(TAB_LINE)),
                 )
             })
             .when(shown && !active, |tab| tab.bg(color(RAISED)))
@@ -1617,7 +1619,7 @@ impl Shell {
                         .flex_none()
                         .px(px(8.))
                         .py(px(5.))
-                        .bg(color(WHITE))
+                        .bg(color(PANEL))
                         .border_y_1()
                         .border_color(color(BAR_LINE))
                         .child(search.clone()),
@@ -1699,7 +1701,7 @@ impl Shell {
                 .rounded(px(6.))
                 .border_1()
                 .border_color(color(OUTLINE))
-                .bg(color(WHITE))
+                .bg(color(POPUP))
                 .shadow_md()
                 .child(line_box.field.clone()),
         )
@@ -1736,7 +1738,7 @@ impl Shell {
                         .flex_none()
                         .w(px(1.))
                         .h_full()
-                        .bg(color(0xebe5ec))
+                        .bg(color(SPLIT_LINE))
                         .child(self.edge(Edge::Split)),
                 );
             }
@@ -1802,8 +1804,16 @@ impl Shell {
         cx.notify();
     }
 
+    /// Esc closes the open list and does nothing else.
+    fn close_picker(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.picker_open) {
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
     fn client_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (dot, name, state): (u32, SharedString, SharedString) = match self.target() {
+        let (dot, name, state): (Paint, SharedString, SharedString) = match self.target() {
             Some(client) if client.ready => (READY, client.profile.clone().into(), "Ready".into()),
             Some(client) => (
                 WARNING,
@@ -1926,7 +1936,7 @@ impl Shell {
             .rounded(px(6.))
             .border_1()
             .border_color(color(OUTLINE))
-            .bg(color(WHITE))
+            .bg(color(POPUP))
             .shadow_md()
             .children(rows)
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
@@ -1941,9 +1951,9 @@ impl Shell {
             .flex_none()
             .items_center()
             .justify_end()
-            .h(px(43.))
+            .h(px(42.))
             .pr(px(12.))
-            .border_y_1()
+            .border_t_1()
             .border_color(color(LINE))
             .child(
                 flat("save", "content-save-outline", "Save")
@@ -2015,7 +2025,7 @@ impl Render for Shell {
             .flex_col()
             .overflow_hidden()
             .font_family(UI_FONT)
-            .bg(color(WHITE))
+            .bg(color(PANEL))
             .when(floating, |root| root.rounded(px(8.)))
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save_active(window, cx)))
             .on_action(cx.listener(|this, _: &Execute, _, cx| this.execute(cx)))
@@ -2041,6 +2051,12 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|this, _: &Settings, window, cx| this.toggle_settings(window, cx)),
             )
+            .capture_action(cx.listener(|this, _: &editor::actions::Cancel, _, cx| {
+                this.close_picker(cx);
+            }))
+            .capture_action(cx.listener(|this, _: &::menu::Cancel, _, cx| {
+                this.close_picker(cx);
+            }))
             .on_action(cx.listener(|this, _: &::menu::Cancel, window, cx| {
                 if this.page == Page::Settings {
                     this.toggle_settings(window, cx);
@@ -2120,7 +2136,7 @@ impl Render for Shell {
                                         .flex_none()
                                         .h(px(self.output_height))
                                         .border_t_1()
-                                        .border_color(color(0xecf0f4))
+                                        .border_color(color(OUTPUT_LINE))
                                         .child(self.output.clone().cached(
                                             StyleRefinement::default().absolute().size_full(),
                                         ))
@@ -2130,16 +2146,6 @@ impl Render for Shell {
                     }),
             )
             .child(self.action_bar(cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_end()
-                    .h(px(25.))
-                    .pr(px(10.))
-                    .child(label("relapse-ide", 11., NORMAL)),
-            )
             .children(self.menu.as_ref().map(Menu::element))
     }
 }

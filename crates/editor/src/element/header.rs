@@ -419,7 +419,7 @@ impl EditorElement {
             border_bounds,
             linear_gradient(
                 180.,
-                linear_color_stop(gpui::black().opacity(0.09), 0.),
+                linear_color_stop(gpui::black().opacity(if cx.theme().appearance().is_light() { 0.09 } else { 0.45 }), 0.),
                 linear_color_stop(gpui::black().opacity(0.), 1.),
             ),
         ));

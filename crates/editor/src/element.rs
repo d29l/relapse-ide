@@ -6852,7 +6852,7 @@ impl EditorElement {
                     linear_gradient(
                         90.,
                         linear_color_stop(gpui::black().opacity(0.), 0.),
-                        linear_color_stop(gpui::black().opacity(0.05), 1.),
+                        linear_color_stop(gpui::black().opacity(if cx.theme().appearance().is_light() { 0.05 } else { 0.45 }), 1.),
                     ),
                 ));
             }

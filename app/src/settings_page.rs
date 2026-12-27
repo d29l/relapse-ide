@@ -7,7 +7,7 @@ use gpui::{
 
 use crate::{
     look::*,
-    prefs::{self, FONT_SIZES, Prefs},
+    prefs::{self, FONT_SIZES, Look, Prefs},
 };
 
 pub enum SettingsEvent {
@@ -53,7 +53,7 @@ impl SettingsPage {
                     .rounded_full()
                     .bg(color(if on { ACCENT } else { HANDLE }))
                     .when(on, |knob| knob.justify_end())
-                    .child(div().size(px(14.)).rounded_full().bg(color(WHITE))),
+                    .child(div().size(px(14.)).rounded_full().bg(color(KNOB))),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.change(cx, |prefs| {
@@ -64,6 +64,48 @@ impl SettingsPage {
                     cx.emit(SettingsEvent::Problems);
                 }
             }))
+            .into_any_element()
+    }
+
+    fn look(&self, cx: &mut Context<Self>) -> AnyElement {
+        let current = cx.global::<Prefs>().look;
+        let choices = [
+            ("look-system", "System", Look::System),
+            ("look-light", "Light", Look::Light),
+            ("look-dark", "Dark", Look::Dark),
+        ]
+        .map(|(id, name, look)| {
+            let picked = look == current;
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .h(px(24.))
+                .px(px(12.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(color(if picked { OUTLINE } else { BAR }))
+                .bg(color(if picked { RAISED } else { BAR }))
+                .cursor_pointer()
+                .when(!picked, |choice| {
+                    choice.hover(|style| style.bg(color(HOVER)))
+                })
+                .child(semibold(name, 11.5, if picked { STRONG } else { NORMAL }))
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.change(cx, |prefs| prefs.look = look)),
+                )
+        });
+        row("Theme", "System follows your desktop.")
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .p(px(2.))
+                    .gap(px(2.))
+                    .rounded(px(6.))
+                    .bg(color(BAR))
+                    .children(choices),
+            )
             .into_any_element()
     }
 
@@ -203,7 +245,7 @@ impl Render for SettingsPage {
             .id("settings-page")
             .size_full()
             .overflow_y_scroll()
-            .bg(color(WHITE))
+            .bg(color(PANEL))
             .child(
                 div()
                     .w_full()
@@ -213,6 +255,8 @@ impl Render for SettingsPage {
                     .pt(px(28.))
                     .pb(px(40.))
                     .child(semibold("Settings", 18., STRONG))
+                    .child(title("LOOK"))
+                    .child(self.look(cx))
                     .child(title("EDITOR"))
                     .child(self.font_size(cx))
                     .child(self.switch(

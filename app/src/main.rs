@@ -97,12 +97,13 @@ fn start(files: Vec<PathBuf>, more_files: Receiver<Vec<PathBuf>>, fs: Arc<dyn Fs
 
     let languages = LanguageRegistry::new(cx.background_executor().clone());
     luau::register(&languages).expect("the built-in Luau rules are valid");
-    languages.set_theme(theme::GlobalTheme::theme(cx).clone());
+    let languages = Arc::new(languages);
+    prefs::watch_theme(languages.clone(), cx);
     let project = Project::local(
         client,
         no_downloads,
         user_store,
-        Arc::new(languages),
+        languages,
         fs,
         // Our own environment, so no login shell is started to ask for one.
         Some(std::env::vars().collect()),

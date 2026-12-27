@@ -758,7 +758,7 @@ impl Sidebar {
                     .rounded(px(5.))
                     .cursor_pointer()
                     .when(picked, |row| row.bg(color(HOVER)))
-                    .hover(|style| style.bg(color(if picked { HOVER } else { EDITOR })))
+                    .hover(|style| style.bg(color(if picked { HOVER } else { ROW_HOVER })))
                     .child(icon(icon_name, 12., hex))
                     .child(
                         label(row.name.clone(), 12., NORMAL)
@@ -823,7 +823,7 @@ impl Sidebar {
                     .rounded(px(5.))
                     .border_1()
                     .border_color(color(if error.is_some() { ACCENT } else { ACCENT_LINE }))
-                    .bg(color(WHITE))
+                    .bg(color(PANEL))
                     .child(icon(
                         if folder {
                             "folder-outline"
@@ -868,7 +868,7 @@ impl Sidebar {
             .pr(px(14.))
             .gap(px(2.))
             .cursor_pointer()
-            .hover(|style| style.bg(color(EDITOR)))
+            .hover(|style| style.bg(color(ROW_HOVER)))
             .child(
                 // The icon is the favourite button: it turns into a star under the mouse.
                 div()
@@ -989,7 +989,7 @@ fn plugin(id: &'static str, name: &'static str) -> impl IntoElement {
 }
 
 fn line() -> impl IntoElement {
-    div().h(px(1.)).w_full().flex_none().bg(color(0xf1f3f6))
+    div().h(px(1.)).w_full().flex_none().bg(color(SECTION_LINE))
 }
 
 impl Render for Sidebar {
@@ -1040,9 +1040,9 @@ impl Render for Sidebar {
             .size_full()
             .flex()
             .flex_col()
-            .bg(color(WHITE))
+            .bg(color(PANEL))
             .border_r_1()
-            .border_color(color(0xeff3f7))
+            .border_color(color(SIDEBAR_LINE))
             .child(search);
         if self.searching {
             let count = self.rows.len();

@@ -175,7 +175,7 @@ impl Render for Dialog {
                     .rounded(px(8.))
                     .border_1()
                     .border_color(color(OUTLINE))
-                    .bg(color(WHITE))
+                    .bg(color(POPUP))
                     .shadow_lg()
                     .child(semibold(self.message.clone(), 13., STRONG).whitespace_normal())
                     .children(

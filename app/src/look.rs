@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Colours and small parts, measured from reference/main.png.
+//! Colours and small parts. The light look is measured from reference/main.png.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use editor::Editor;
 use gpui::{
@@ -12,53 +15,90 @@ use gpui::{
 
 pub const UI_FONT: &str = "Relapse Sans";
 
-pub const WHITE: u32 = 0xffffff;
-pub const BAR: u32 = 0xf3f6fa;
-pub const RAISED: u32 = 0xf9fbfd;
-pub const EDITOR: u32 = 0xf7f9fc;
-pub const HOVER: u32 = 0xeef2f7;
-
-pub const LINE: u32 = 0xf0f2f6;
-pub const BAR_LINE: u32 = 0xeaedf3;
-pub const OUTLINE: u32 = 0xe4e9ef;
-pub const SOFT_OUTLINE: u32 = 0xeaeef3;
-pub const TICK: u32 = 0xd9e0e8;
-
-pub const STRONG: u32 = 0x1e2632;
-pub const NORMAL: u32 = 0x556274;
-pub const QUIET: u32 = 0x8a96a8;
-pub const HANDLE: u32 = 0xbbc5d1;
-
-pub const ACCENT: u32 = 0xd95c74;
-pub const ACCENT_LINE: u32 = 0xe48c9e;
-pub const ACCENT_TINT: u32 = 0xfdf1f3;
-pub const WARNING: u32 = 0xbf8803;
-pub const READY: u32 = 0x39b980;
-
-pub fn color(hex: u32) -> Hsla {
-    rgb(hex).into()
+/// A colour of the window, in the light and in the dark look.
+#[derive(Clone, Copy)]
+pub struct Paint {
+    light: u32,
+    dark: u32,
 }
 
-pub fn icon(name: &str, size: f32, hex: u32) -> Svg {
+const fn paint(light: u32, dark: u32) -> Paint {
+    Paint { light, dark }
+}
+
+/// The title bar, sidebar and output.
+pub const PANEL: Paint = paint(0xffffff, 0x121212);
+/// Tabs, breadcrumbs and status lines.
+pub const BAR: Paint = paint(0xf3f6fa, 0x181818);
+pub const EDITOR: Paint = paint(0xf7f9fc, 0x151515);
+/// Buttons and boxes.
+pub const RAISED: Paint = paint(0xf9fbfd, 0x1d1d1d);
+/// Menus and dialogs.
+pub const POPUP: Paint = paint(0xffffff, 0x1c1c1c);
+pub const HOVER: Paint = paint(0xeef2f7, 0x272727);
+/// Rows of a list.
+pub const ROW_HOVER: Paint = paint(0xf7f9fc, 0x1c1c1c);
+
+pub const LINE: Paint = paint(0xf0f2f6, 0x212121);
+pub const BAR_LINE: Paint = paint(0xeaedf3, 0x262626);
+pub const TITLE_LINE: Paint = paint(0xf0f2f5, 0x212121);
+pub const SIDEBAR_LINE: Paint = paint(0xeff3f7, 0x212121);
+pub const SECTION_LINE: Paint = paint(0xf1f3f6, 0x212121);
+pub const OUTPUT_LINE: Paint = paint(0xecf0f4, 0x242424);
+pub const SPLIT_LINE: Paint = paint(0xebe5ec, 0x2a2a2a);
+pub const OUTLINE: Paint = paint(0xe4e9ef, 0x2e2e2e);
+pub const SOFT_OUTLINE: Paint = paint(0xeaeef3, 0x282828);
+pub const TICK: Paint = paint(0xd9e0e8, 0x353535);
+
+pub const STRONG: Paint = paint(0x1e2632, 0xededed);
+pub const NORMAL: Paint = paint(0x556274, 0xb4b4b4);
+pub const QUIET: Paint = paint(0x8a96a8, 0x808080);
+pub const HANDLE: Paint = paint(0xbbc5d1, 0x4d4d4d);
+pub const KNOB: Paint = paint(0xffffff, 0xffffff);
+
+pub const ACCENT: Paint = paint(0xd95c74, 0xe56f87);
+pub const ACCENT_LINE: Paint = paint(0xe48c9e, 0x8c4655);
+pub const ACCENT_TINT: Paint = paint(0xfdf1f3, 0x2b1b1f);
+pub const TAB_LINE: Paint = paint(0xe18496, 0xe56f87);
+pub const WARNING: Paint = paint(0xbf8803, 0xd6a13a);
+pub const READY: Paint = paint(0x39b980, 0x45c08a);
+
+/// Whether the dark look is on. Follows the theme, which `prefs` picks.
+static DARK: AtomicBool = AtomicBool::new(false);
+
+pub fn set_dark(dark: bool) {
+    DARK.store(dark, Ordering::Relaxed);
+}
+
+pub fn color(paint: Paint) -> Hsla {
+    rgb(if DARK.load(Ordering::Relaxed) {
+        paint.dark
+    } else {
+        paint.light
+    })
+    .into()
+}
+
+pub fn icon(name: &str, size: f32, paint: Paint) -> Svg {
     svg()
         .path(SharedString::from(format!("ide/icons/{name}.svg")))
         .size(px(size))
         .flex_none()
-        .text_color(color(hex))
+        .text_color(color(paint))
 }
 
 /// One line of text at an exact size.
-pub fn label(text: impl Into<SharedString>, size: f32, hex: u32) -> Div {
+pub fn label(text: impl Into<SharedString>, size: f32, paint: Paint) -> Div {
     div()
         .text_size(px(size))
         .line_height(px((size * 1.4).round()))
-        .text_color(color(hex))
+        .text_color(color(paint))
         .whitespace_nowrap()
         .child(text.into())
 }
 
-pub fn semibold(text: impl Into<SharedString>, size: f32, hex: u32) -> Div {
-    label(text, size, hex).font_weight(FontWeight::SEMIBOLD)
+pub fn semibold(text: impl Into<SharedString>, size: f32, paint: Paint) -> Div {
+    label(text, size, paint).font_weight(FontWeight::SEMIBOLD)
 }
 
 /// The short upright line between groups.
@@ -88,7 +128,7 @@ pub fn icon_button(
     icon_name: &str,
     side: f32,
     size: f32,
-    hex: u32,
+    paint: Paint,
 ) -> Stateful<Div> {
     div()
         .id(id.into())
@@ -100,7 +140,7 @@ pub fn icon_button(
         .rounded(px(5.))
         .cursor_pointer()
         .hover(|style| style.bg(color(HOVER)))
-        .child(icon(icon_name, size, hex))
+        .child(icon(icon_name, size, paint))
 }
 
 pub fn space(width: impl Into<Pixels>) -> impl IntoElement {

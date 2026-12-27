@@ -28,6 +28,6 @@ grep "ran Default etherion.lua" "$out/mock.log" | tail -1 | grep -q "$(want)" ||
 echo "ok   outside change is run"
 
 # Click Execute and pick the client that isn't ready.
-drive click:1370,1005 wait:400; shot picker
+drive click:1370,1030 wait:400; shot picker
 echo "files written outside its own folders:"
 find "$home" -newer "$out/sway.log" -type f | sed "s|$home|~|" | grep -v "relapse-ide\|^~/link.lua\|scripts/etherion.lua\|mesa_shader\|radv" || echo "  none"

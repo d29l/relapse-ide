@@ -7,7 +7,7 @@ A fast script editor for Relapse on Linux. The editing core is copied from
 and settings work, and scripts run in the game. Plugins, Home and Online are only drawn so far.
 
 Open tabs and unsaved text survive a restart and a crash. A file that another program changed is
-never replaced without asking.
+never replaced without asking. The light or dark look follows the desktop, or is picked in Settings.
 
 | Keys | |
 | --- | --- |
@@ -60,5 +60,6 @@ GPL-3.0-or-later (`LICENSE-GPL`). Included work by others:
 - Luau rules from 4teapo/zed-luau and the grammar 4teapo/tree-sitter-luau: MIT
 - Luau's own parser (`crates/luau-syntax`): MIT
 - Relapse Sans, made from Selawik by Microsoft, and Relapse Mono, made from Inconsolata (`dev/font`): OFL 1.1
+- The Relapse logo belongs to Relapse
 - Material Design Icons by Pictogrammers: Apache-2.0. Discord mark from Simple Icons: CC0
 - `helper/luau/session.luau` from RelapseGtk: GPL-3.0

@@ -17,7 +17,7 @@ const MOST_LINES: usize = 5000;
 
 struct Line {
     text: SharedString,
-    color: u32,
+    color: Paint,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -132,7 +132,7 @@ impl Output {
             .gap(px(7.))
             .rounded(px(4.))
             .cursor_pointer()
-            .hover(|style| style.bg(color(EDITOR)))
+            .hover(|style| style.bg(color(ROW_HOVER)))
             .child(icon(icon_name, 13., hex))
             .child(label(problem.text.clone(), 11.5, NORMAL).truncate())
             .child(label(
@@ -204,7 +204,7 @@ impl Output {
             .border_color(color(BAR_LINE))
             .cursor_pointer()
             .when(active, |tab| tab.border_x_1().bg(color(RAISED)))
-            .when(!active, |tab| tab.hover(|style| style.bg(color(EDITOR))))
+            .when(!active, |tab| tab.hover(|style| style.bg(color(ROW_HOVER))))
             .child(icon(icon_name, 13., if active { STRONG } else { QUIET }))
             .child(space(px(7.)))
             .child(label(name, 12., strong))
@@ -246,7 +246,7 @@ impl Render for Output {
             .size_full()
             .flex()
             .flex_col()
-            .bg(color(WHITE))
+            .bg(color(PANEL))
             .child(
                 div()
                     .flex()

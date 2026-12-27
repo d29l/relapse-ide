@@ -178,8 +178,6 @@ pub fn text_field<T>(
     })
 }
 
-/// Said by parts of the window that only have their look so far.
-
 /// With `~` for the home folder.
 pub fn short_path(path: &Path) -> PathBuf {
     match path.strip_prefix(paths::home_dir()) {

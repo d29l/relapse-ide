@@ -548,8 +548,10 @@ impl EditorElement {
                                 * ScrollPixelOffset::from(line_height)
                                 - ScrollPixelOffset::from(delta.y * scroll_sensitivity))
                                 / ScrollPixelOffset::from(line_height);
-                            let mut scroll_position =
-                                point(x, y).clamp(&point(0., 0.), &position_map.scroll_max);
+                            let mut scroll_position = point(x, y).clamp(
+                                &point(0., -editor.scroll_manager.top_padding),
+                                &position_map.scroll_max,
+                            );
                             let forbid_vertical_scroll =
                                 editor.scroll_manager.forbid_vertical_scroll();
                             if forbid_vertical_scroll {

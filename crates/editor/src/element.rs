@@ -50,8 +50,8 @@ use gpui::{
     ParentElement, Pixels, ScaledPixels, ScrollHandle, ShapedLine, SharedString, Size,
     StatefulInteractiveElement, Style, Styled, StyledText, TaskExt, TextAlign, TextRun,
     TextStyleRefinement, UnderlineStyle, WeakEntity, Window, WindowBackgroundAppearance, div, fill,
-    outline, pattern_slash, point, px, quad, relative, size, solid_background, transparent_black,
-    underline_y_offset,
+    linear_color_stop, linear_gradient, outline, pattern_slash, point, px, quad, relative, size,
+    solid_background, transparent_black, underline_y_offset,
 };
 use itertools::Itertools;
 use language::{
@@ -1734,12 +1734,10 @@ impl EditorElement {
             editor.set_scroll_position(point(0., minimap_scroll_top), window, cx)
         });
 
-        // Required for the drop shadow to be visible
         const PADDING_OFFSET: Pixels = px(4.);
 
         let mut minimap = div()
             .size_full()
-            .shadow_xs()
             .px(PADDING_OFFSET)
             .child(minimap_editor)
             .into_any_element();
@@ -1774,6 +1772,7 @@ impl EditorElement {
         let rem_size = self.rem_size(cx).unwrap_or(window.rem_size());
         let mut text_style = self.style.text.clone();
         text_style.font_size = font_size;
+        text_style.line_height = relative(1.);
         text_style.line_height_in_pixels(rem_size)
     }
 
@@ -3223,6 +3222,34 @@ impl EditorElement {
         processed_ranges
     }
 
+    /// Splits `rows` so that parts of huge lines come apart from the rest, marked `true`. Those
+    /// are drawn without syntax colours: working them out takes far longer than a frame.
+    fn split_at_huge_lines(
+        rows: Range<DisplayRow>,
+        snapshot: &EditorSnapshot,
+    ) -> Vec<(Range<DisplayRow>, bool)> {
+        const HUGE_LINE_LEN: u32 = 20_000;
+        let buffer = snapshot.buffer_snapshot();
+        let buffer_row = |row: DisplayRow| {
+            snapshot
+                .display_point_to_point(DisplayPoint::new(row, 0), Bias::Left)
+                .row
+        };
+        let is_huge = |row: u32| buffer.line_len(MultiBufferRow(row)) > HUGE_LINE_LEN;
+        if !(buffer_row(rows.start)..=buffer_row(rows.end.previous_row())).any(is_huge) {
+            return vec![(rows, false)];
+        }
+        let mut parts = Vec::<(Range<DisplayRow>, bool)>::new();
+        for row in rows.iter_rows() {
+            let huge = is_huge(buffer_row(row));
+            match parts.last_mut() {
+                Some((part, part_huge)) if *part_huge == huge => part.end = row.next_row(),
+                _ => parts.push((row..row.next_row(), huge)),
+            }
+        }
+        parts
+    }
+
     fn layout_lines(
         rows: Range<DisplayRow>,
         snapshot: &EditorSnapshot,
@@ -3282,23 +3309,34 @@ impl EditorElement {
         } else {
             let use_tree_sitter = !snapshot.semantic_tokens_enabled
                 || snapshot.use_tree_sitter_for_syntax(rows.start, cx);
-            let language_aware = LanguageAwareStyling {
-                tree_sitter: use_tree_sitter,
-                diagnostics: snapshot.display_snapshot.diagnostics_visible(),
+            // The minimap never shows more than its own width.
+            let max_line_len = if snapshot.mode.is_minimap() {
+                let columns = EditorSettings::get_global(cx).minimap.max_width_columns;
+                (columns.get() as usize + 8).min(MAX_LINE_LEN)
+            } else {
+                MAX_LINE_LEN
             };
-            let chunks = snapshot.highlighted_chunks(rows.clone(), language_aware, style);
-            LineWithInvisibles::from_chunks(
-                chunks,
-                style,
-                MAX_LINE_LEN,
-                rows.len(),
-                &snapshot.mode,
-                editor_width,
-                is_row_soft_wrapped,
-                bg_segments_per_row,
-                window,
-                cx,
-            )
+            let mut lines = Vec::with_capacity(rows.len());
+            for (part, plain) in Self::split_at_huge_lines(rows.clone(), snapshot) {
+                let offset = (part.start.0 - rows.start.0) as usize;
+                let language_aware = LanguageAwareStyling {
+                    tree_sitter: use_tree_sitter && !plain,
+                    diagnostics: snapshot.display_snapshot.diagnostics_visible(),
+                };
+                lines.extend(LineWithInvisibles::from_chunks(
+                    snapshot.highlighted_chunks(part.clone(), language_aware, style),
+                    style,
+                    max_line_len,
+                    part.len(),
+                    &snapshot.mode,
+                    editor_width,
+                    move |row| is_row_soft_wrapped(row + offset),
+                    bg_segments_per_row.get(offset..).unwrap_or(&[]),
+                    window,
+                    cx,
+                ));
+            }
+            lines
         }
     }
 
@@ -6789,9 +6827,35 @@ impl EditorElement {
     }
 
     fn paint_minimap(&self, layout: &mut EditorLayout, window: &mut Window, cx: &mut App) {
+        let editor_right = layout.hitbox.right();
+        let layout_scrolls_sideways = layout.position_map.scroll_max.x > 0.;
         if let Some(mut layout) = layout.minimap.take() {
             let minimap_hitbox = layout.thumb_layout.hitbox.clone();
             let dragging_minimap = self.editor.read(cx).scroll_manager.is_dragging_minimap();
+
+            // Long lines end before the minimap instead of showing through it.
+            let backdrop = Bounds::from_corners(
+                point(
+                    minimap_hitbox.left() - MinimapLayout::GAP,
+                    minimap_hitbox.top(),
+                ),
+                point(editor_right, minimap_hitbox.bottom()),
+            );
+            window.paint_quad(fill(backdrop, cx.theme().colors().editor_background));
+            if layout_scrolls_sideways {
+                let shadow = Bounds::from_corners(
+                    point(backdrop.left() - px(6.), backdrop.top()),
+                    backdrop.bottom_left(),
+                );
+                window.paint_quad(fill(
+                    shadow,
+                    linear_gradient(
+                        90.,
+                        linear_color_stop(gpui::black().opacity(0.), 0.),
+                        linear_color_stop(gpui::black().opacity(0.05), 1.),
+                    ),
+                ));
+            }
 
             window.with_element_namespace("minimap", |window| {
                 layout.minimap.paint(window, cx);
@@ -8825,7 +8889,12 @@ impl Element for EditorElement {
                         )
                         .unwrap_or_default();
 
-                    let right_margin = minimap_width + vertical_scrollbar_width;
+                    let minimap_gap = if minimap_width.is_zero() {
+                        Pixels::ZERO
+                    } else {
+                        MinimapLayout::GAP
+                    };
+                    let right_margin = minimap_gap + minimap_width + vertical_scrollbar_width;
 
                     let extended_right = 2 * em_width + right_margin;
                     let editor_width = text_width - gutter_dimensions.margin - extended_right;
@@ -10660,7 +10729,7 @@ impl ScrollbarLayout {
     const BORDER_WIDTH: Pixels = px(1.0);
     const LINE_MARKER_HEIGHT: Pixels = px(2.0);
     const MIN_MARKER_HEIGHT: Pixels = px(5.0);
-    const MIN_THUMB_SIZE: Pixels = px(25.0);
+    const MIN_THUMB_SIZE: Pixels = px(20.0);
 
     fn new(
         scrollbar_track_hitbox: Hitbox,
@@ -10743,6 +10812,7 @@ impl ScrollbarLayout {
         axis: ScrollbarAxis,
     ) -> Self {
         let text_units_per_page = viewport_size.to_f64() / glyph_space.to_f64();
+        let scroll_position = scroll_position.max(0.);
         let visible_range = scroll_position..scroll_position + text_units_per_page;
         let total_text_units = scroll_range / glyph_space.to_f64();
 
@@ -10914,6 +10984,8 @@ impl MinimapLayout {
     const MINIMAP_MIN_WIDTH_COLUMNS: f32 = 20.;
     /// The minimap width as a percentage of the editor width.
     const MINIMAP_WIDTH_PCT: f32 = 0.15;
+    /// The space between the text and the minimap.
+    const GAP: Pixels = px(8.);
     /// Calculates the scroll top offset the minimap editor has to have based on the
     /// current scroll progress.
     fn calculate_minimap_top_offset(

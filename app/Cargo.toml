@@ -1,0 +1,49 @@
+[package]
+name = "relapse-ide"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[[bin]]
+name = "relapse-ide"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+assets.workspace = true
+chrono = { workspace = true, features = ["clock"] }
+client.workspace = true
+clock.workspace = true
+collections.workspace = true
+db.workspace = true
+editor.workspace = true
+fs.workspace = true
+futures.workspace = true
+gpui.workspace = true
+gpui_platform = { workspace = true, features = ["wayland", "x11", "font-kit"] }
+gpui_tokio.workspace = true
+http_client.workspace = true
+language.workspace = true
+log.workspace = true
+managed_resources.workspace = true
+multi_buffer.workspace = true
+path.workspace = true
+paths.workspace = true
+project.workspace = true
+release_channel.workspace = true
+rust-embed.workspace = true
+semver.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+settings.workspace = true
+smol.workspace = true
+theme.workspace = true
+theme_settings.workspace = true
+tree-sitter-luau = { path = "../crates/tree-sitter-luau" }
+ui.workspace = true
+workspace.workspace = true
+zlog.workspace = true
+
+[lints]
+workspace = true

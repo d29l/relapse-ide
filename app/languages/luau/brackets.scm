@@ -1,0 +1,13 @@
+("(" @open ")" @close)
+("[" @open "]" @close)
+("{" @open "}" @close)
+; Pairs that match but keep their own colour.
+((("<" @open ">" @close)) (#set! rainbow.exclude))
+((("'" @open "'" @close)) (#set! rainbow.exclude))
+((("`" @open "`" @close)) (#set! rainbow.exclude))
+((("\"" @open "\"" @close)) (#set! rainbow.exclude))
+((("[[" @open "]]" @close)) (#set! rainbow.exclude))
+((("then" @open "end" @close)) (#set! rainbow.exclude))
+((("do" @open "end" @close)) (#set! rainbow.exclude))
+((("function" @open "end" @close)) (#set! rainbow.exclude))
+((("repeat" @open "until" @close)) (#set! rainbow.exclude))

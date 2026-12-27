@@ -9036,7 +9036,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Entity<Self> {
         const MINIMAP_FONT_WEIGHT: gpui::FontWeight = gpui::FontWeight::BLACK;
-        const MINIMAP_FONT_FAMILY: SharedString = SharedString::new_static(".ZedMono");
+        const MINIMAP_FONT_FAMILY: SharedString = SharedString::new_static("Relapse Mono");
 
         let mut minimap = Editor::new_internal(
             EditorMode::Minimap {
@@ -9060,6 +9060,7 @@ impl Editor {
             font_size: Some(MINIMAP_FONT_SIZE),
             font_weight: Some(MINIMAP_FONT_WEIGHT),
             font_family: Some(MINIMAP_FONT_FAMILY),
+            line_height: Some(relative(1.)),
             ..Default::default()
         });
         minimap.update_minimap_configuration(minimap_settings, cx);
@@ -12584,7 +12585,7 @@ impl EditorSnapshot {
                 } else if show_git_gutter && show_line_numbers {
                     ch_width * 2.0
                 } else if show_git_gutter || show_line_numbers {
-                    ch_width
+                    px(1.)
                 } else {
                     px(0.)
                 };
@@ -12592,7 +12593,7 @@ impl EditorSnapshot {
             let shows_folds = is_singleton && gutter_settings.folds;
 
             let right_padding = if shows_folds && show_line_numbers {
-                ch_width * 4.0
+                ch_width * 3.25
             } else if shows_folds || (!is_singleton && show_line_numbers) {
                 ch_width * 3.0
             } else if show_line_numbers {

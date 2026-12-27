@@ -1,0 +1,17 @@
+[package]
+name = "tree-sitter-luau"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "MIT"
+# https://github.com/4teapo/tree-sitter-luau at 4f09f79945de3d5575b079103d86a515030c62ab
+
+[lib]
+path = "src/lib.rs"
+doctest = false
+
+[dependencies]
+tree-sitter-language = "0.1"
+
+[build-dependencies]
+cc = "1.1"

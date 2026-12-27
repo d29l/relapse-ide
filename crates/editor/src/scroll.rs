@@ -48,10 +48,11 @@ impl ScrollAnchor {
     pub fn scroll_position(&self, snapshot: &DisplaySnapshot) -> gpui::Point<ScrollOffset> {
         self.offset.apply_along(Axis::Vertical, |offset| {
             if self.anchor == Anchor::Min {
-                0.
+                offset
             } else {
                 let scroll_top = self.anchor.to_display_point(snapshot).row().as_f64();
-                (offset + scroll_top).max(0.)
+                // Above the first line only as far as its own offset says (`top_padding`).
+                (offset + scroll_top).max(offset.min(0.))
             }
         })
     }
@@ -138,6 +139,7 @@ impl ActiveScrollbarState {
 
 pub struct ScrollManager {
     pub(crate) vertical_scroll_margin: ScrollOffset,
+    pub(crate) top_padding: ScrollOffset,
     anchor: Entity<SharedScrollAnchor>,
     /// Value to be used for clamping the x component of the SharedScrollAnchor's offset.
     ///
@@ -174,6 +176,7 @@ impl ScrollManager {
         });
         ScrollManager {
             vertical_scroll_margin: EditorSettings::get_global(cx).vertical_scroll_margin,
+            top_padding: 0.,
             anchor,
             scroll_max_x: None,
             ongoing: OngoingScroll::default(),
@@ -302,6 +305,15 @@ impl ScrollManager {
         pos
     }
 
+    /// Going to the first line also shows the space above it.
+    fn top_or_padding(&self, scroll_top: ScrollOffset) -> ScrollOffset {
+        if scroll_top <= 0. {
+            -self.top_padding
+        } else {
+            scroll_top
+        }
+    }
+
     fn set_scroll_position(
         &mut self,
         scroll_position: gpui::Point<ScrollOffset>,
@@ -313,13 +325,16 @@ impl ScrollManager {
         window: &mut Window,
         cx: &mut Context<Editor>,
     ) -> WasScrolled {
-        let scroll_top = scroll_position.y.max(0.);
+        let min_scroll_top = -self.top_padding;
+        let scroll_top = scroll_position.y.max(min_scroll_top);
         let scroll_top = match scroll_beyond_last_line {
             ScrollBeyondLastLine::OnePage => scroll_top,
             ScrollBeyondLastLine::Off => {
                 if let Some(height_in_lines) = self.visible_line_count {
                     let max_row = map.max_point().row().as_f64();
-                    scroll_top.min(max_row - height_in_lines + 1.).max(0.)
+                    scroll_top
+                        .min(max_row - height_in_lines + 1.)
+                        .max(min_scroll_top)
                 } else {
                     scroll_top
                 }
@@ -329,7 +344,7 @@ impl ScrollManager {
                     let max_row = map.max_point().row().as_f64();
                     scroll_top
                         .min(max_row - height_in_lines + 1. + self.vertical_scroll_margin)
-                        .max(0.)
+                        .max(min_scroll_top)
                 } else {
                     scroll_top
                 }
@@ -679,6 +694,20 @@ impl Editor {
             window,
             cx,
         );
+    }
+
+    /// Leaves room above the first line, in lines, when scrolled to the top.
+    pub fn set_top_padding(
+        &mut self,
+        lines: ScrollOffset,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let position = self.scroll_position(cx);
+        self.scroll_manager.top_padding = lines;
+        if position.y <= 0. {
+            self.set_scroll_position_internal(point(position.x, -lines), true, false, window, cx);
+        }
     }
 
     pub(crate) fn set_scroll_position_internal(

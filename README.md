@@ -1,0 +1,48 @@
+# Relapse IDE
+
+A fast script editor for Relapse on Linux. The editing core is copied from
+[Zed](https://github.com/zed-industries/zed); scripts reach Relapse through its official SDK.
+
+**State: test window.** You can open, edit, save and run scripts. Search, new files, plugins,
+Problems, Home and Online are drawn but don't do anything yet.
+
+## Build
+
+You need Rust (rustup picks the right version by itself), Node.js 22.18 or newer, and:
+
+- Arch: `sudo pacman -S --needed base-devel clang cmake fontconfig wayland libxkbcommon-x11 vulkan-icd-loader`
+- Debian/Ubuntu: `sudo apt install build-essential clang cmake pkg-config libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libvulkan1`
+
+```sh
+npm ci --prefix helper
+cargo build --release
+./target/release/relapse-ide [files...]
+```
+
+The first build compiles over 800 crates and needs several GB of disk space. Later ones only
+rebuild what changed. On a small machine, `cargo build --release -j3` keeps it usable meanwhile.
+
+The app needs a graphics card with Vulkan. It lists the scripts in `~/.config/relapse/scripts`
+(`RELAPSE_IDE_SCRIPTS` for another folder).
+
+## Layout
+
+| Folder | What it is |
+| --- | --- |
+| `app/` | The program: window, theme, fonts, icons, Luau rules |
+| `helper/` | Talks to Relapse with the official SDK, in Node |
+| `crates/`, `assets/`, `tooling/` | Copied from Zed 1.33.0, with its names and folders changed |
+| `dev/` | Tests in a hidden session against a fake Relapse |
+
+It keeps its data in its own folders, apart from an installed Zed, and has no telemetry, sign-in,
+updates or downloads.
+
+## Licences
+
+GPL-3.0-or-later (`LICENSE-GPL`). Included work by others:
+
+- Zed: GPL-3.0-or-later, some crates Apache-2.0 (`LICENSE-APACHE`)
+- Luau rules from 4teapo/zed-luau and the grammar 4teapo/tree-sitter-luau: MIT
+- Selawik by Microsoft: OFL 1.1. Relapse Mono, made from Inconsolata (`dev/font`): OFL 1.1
+- Material Design Icons by Pictogrammers: Apache-2.0. Discord mark from Simple Icons: CC0
+- `helper/luau/session.luau` from RelapseGtk: GPL-3.0

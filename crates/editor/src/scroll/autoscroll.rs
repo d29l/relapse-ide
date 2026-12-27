@@ -233,7 +233,9 @@ impl Editor {
                     target_bottom - target_top,
                     visible_sticky_headers,
                 );
-                let target_top = (target_top - margin_top - visible_sticky_headers as f64).max(0.0);
+                let target_top = self
+                    .scroll_manager
+                    .top_or_padding(target_top - margin_top - visible_sticky_headers as f64);
                 let target_bottom = target_bottom + margin_bottom;
 
                 let start_row = scroll_position.y;
@@ -255,20 +257,22 @@ impl Editor {
                 }
             }
             AutoscrollStrategy::Center => {
-                scroll_position.y = (target_top - margin).max(0.0);
+                scroll_position.y = self.scroll_manager.top_or_padding(target_top - margin);
                 self.set_scroll_position_internal(scroll_position, local, true, window, cx)
             }
             AutoscrollStrategy::Focused => {
                 let margin = margin.min(self.scroll_manager.vertical_scroll_margin);
-                scroll_position.y = (target_top - margin).max(0.0);
+                scroll_position.y = self.scroll_manager.top_or_padding(target_top - margin);
                 self.set_scroll_position_internal(scroll_position, local, true, window, cx)
             }
             AutoscrollStrategy::Top => {
-                scroll_position.y = (target_top).max(0.0);
+                scroll_position.y = self.scroll_manager.top_or_padding(target_top);
                 self.set_scroll_position_internal(scroll_position, local, true, window, cx)
             }
             AutoscrollStrategy::Bottom => {
-                scroll_position.y = (target_bottom - visible_lines).max(0.0);
+                scroll_position.y = self
+                    .scroll_manager
+                    .top_or_padding(target_bottom - visible_lines);
                 self.set_scroll_position_internal(scroll_position, local, true, window, cx)
             }
             AutoscrollStrategy::TopRelative(lines) => {

@@ -8060,6 +8060,7 @@ dependencies = [
  "path",
  "paths",
  "project",
+ "relapse-sdk",
  "release_channel",
  "rust-embed",
  "search",
@@ -8076,6 +8077,17 @@ dependencies = [
  "worktree",
  "zed_actions",
  "zlog",
+]
+
+[[package]]
+name = "relapse-sdk"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "log",
+ "serde",
+ "serde_json",
+ "smol",
 ]
 
 [[package]]

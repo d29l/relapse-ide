@@ -25,13 +25,12 @@ The rest is as in Zed.
 
 ## Build
 
-You need Rust (rustup picks the right version by itself), Node.js 22.18 or newer, and:
+You need Rust (rustup picks the right version by itself), and:
 
 - Arch: `sudo pacman -S --needed base-devel clang cmake fontconfig wayland libxkbcommon-x11 vulkan-icd-loader`
 - Debian/Ubuntu: `sudo apt install build-essential clang cmake pkg-config libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libvulkan1`
 
 ```sh
-npm ci --prefix helper
 cargo build --release
 ./target/release/relapse-ide [files...]
 ```
@@ -47,7 +46,7 @@ The app needs a graphics card with Vulkan. It lists the scripts in `~/.config/re
 | Folder | What it is |
 | --- | --- |
 | `app/` | The program: window, theme, fonts, icons, Luau rules |
-| `helper/` | Talks to Relapse with the official SDK, in Node |
+| `crates/relapse-sdk` | Relapse's SDK in Rust: finds games, runs scripts, manages accounts |
 | `crates/`, `assets/`, `tooling/` | Copied from Zed 1.33.0, with its names and folders changed |
 | `dev/` | Tests in a hidden session against a fake Relapse |
 
@@ -64,4 +63,4 @@ GPL-3.0-or-later (`LICENSE-GPL`). Included work by others:
 - Open Sans and Liberation Mono: OFL 1.1. The minimap's font is made from Inconsolata (`dev/font`): OFL 1.1
 - The Relapse logo belongs to Relapse
 - Material Design Icons by Pictogrammers, some with thicker lines: Apache-2.0. Discord mark from Simple Icons: CC0
-- `helper/luau/session.luau` from RelapseGtk: GPL-3.0
+- `crates/relapse-sdk`, ported from vpu00000/relapse-sdk, and its `luau/` from RelapseGtk: GPL-3.0

@@ -34,6 +34,7 @@ multi_buffer.workspace = true
 path.workspace = true
 paths.workspace = true
 project.workspace = true
+relapse-sdk = { path = "../crates/relapse-sdk" }
 release_channel.workspace = true
 rust-embed.workspace = true
 search.workspace = true

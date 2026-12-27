@@ -1,0 +1,432 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Stays connected to every running client, sends scripts and brings back what they print.
+
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
+};
+
+use serde_json::{Value, json};
+use smol::{
+    Task, Timer,
+    channel::{Receiver, Sender, bounded, unbounded},
+};
+
+use crate::{
+    Channel, Client, ErrorCode, Result,
+    discovery::{self, AT_ONCE},
+    main_channel, transport,
+};
+
+const OUTPUT_CHANNEL: &str = "relapsegtk.session.v2";
+const OUTPUT_KEY: &str = "__relapsegtk_session_v2";
+const OUTPUT_SCRIPT: &str = include_str!("../luau/session.luau");
+/// Between tries to get the output back.
+const BACKOFF: [u64; 5] = [1, 2, 5, 10, 30];
+const SCAN: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Running {
+    /// The client's socket.
+    pub id: PathBuf,
+    pub profile: String,
+    /// In a game that takes scripts.
+    pub ready: bool,
+}
+
+#[derive(Debug)]
+pub enum Event {
+    /// Everything that runs. Sent when something changed, and after `refresh`.
+    Clients(Vec<Running>),
+    /// `Ok` means Relapse took the script, not that it ran.
+    Sent { profile: String, result: Result<()> },
+    Output {
+        profile: String,
+        level: String,
+        text: String,
+    },
+}
+
+enum Message {
+    Refresh,
+    Execute {
+        clients: Vec<PathBuf>,
+        name: String,
+        source: String,
+    },
+    Scanned(Vec<Client>),
+    Main(PathBuf, main_channel::Event),
+}
+
+/// Ends when dropped.
+pub struct Link {
+    messages: Sender<Message>,
+    _task: Task<()>,
+}
+
+impl Link {
+    /// Looks for clients in `directory`, usually `discovery::DIRECTORY`.
+    pub fn start(directory: PathBuf) -> (Self, Receiver<Event>) {
+        let (events, received) = unbounded();
+        let (messages, inbox) = unbounded();
+        let state = State {
+            directory: directory.into(),
+            events,
+            messages: messages.clone(),
+            games: HashMap::new(),
+            reported: None,
+            scan: None,
+            refresh: false,
+        };
+        let link = Self {
+            messages,
+            _task: smol::spawn(state.run(inbox)),
+        };
+        (link, received)
+    }
+
+    /// Looks for clients now, and reports them even if nothing changed.
+    pub fn refresh(&self) {
+        self.messages.try_send(Message::Refresh).ok();
+    }
+
+    /// Each client answers with an `Event::Sent`.
+    pub fn execute(&self, clients: &[PathBuf], name: &str, source: &str) {
+        let message = Message::Execute {
+            clients: clients.to_vec(),
+            name: name.to_owned(),
+            source: source.to_owned(),
+        };
+        self.messages.try_send(message).ok();
+    }
+}
+
+type Output = Arc<Mutex<Option<Channel>>>;
+
+struct Game {
+    client: Arc<Client>,
+    profile: String,
+    ready: bool,
+    session: u64,
+    output: Output,
+    /// Keeps the output for as long as this game session lasts.
+    keep: Option<Task<()>>,
+}
+
+struct State {
+    directory: Arc<Path>,
+    events: Sender<Event>,
+    messages: Sender<Message>,
+    games: HashMap<PathBuf, Game>,
+    reported: Option<Vec<Running>>,
+    scan: Option<Task<()>>,
+    refresh: bool,
+}
+
+impl State {
+    async fn run(mut self, inbox: Receiver<Message>) {
+        self.scan();
+        let mut next_scan = Instant::now() + SCAN;
+        loop {
+            let message = smol::future::or(async { inbox.recv().await.ok() }, async {
+                Timer::at(next_scan).await;
+                None
+            })
+            .await;
+            match message {
+                None => {
+                    next_scan = Instant::now() + SCAN;
+                    if self.scan.is_none() {
+                        self.scan();
+                    }
+                }
+                Some(Message::Refresh) => {
+                    self.refresh = true;
+                    if self.scan.is_none() {
+                        self.scan();
+                    }
+                }
+                Some(Message::Scanned(clients)) => {
+                    self.scan = None;
+                    for client in clients {
+                        self.add(client);
+                    }
+                    let asked = std::mem::take(&mut self.refresh);
+                    self.report(asked);
+                }
+                Some(Message::Execute {
+                    clients,
+                    name,
+                    source,
+                }) => {
+                    for id in clients {
+                        self.execute(&id, &name, &source);
+                    }
+                }
+                Some(Message::Main(id, event)) => self.on_main(id, event),
+            }
+        }
+    }
+
+    /// Connects to clients we don't know yet.
+    fn scan(&mut self) {
+        let known: HashSet<PathBuf> = self.games.keys().cloned().collect();
+        let (directory, messages) = (self.directory.clone(), self.messages.clone());
+        self.scan = Some(smol::spawn(async move {
+            let sockets = smol::unblock(move || discovery::sockets(&directory)).await;
+            let mut found = Vec::new();
+            let new: Vec<PathBuf> = sockets
+                .unwrap_or_else(|error| {
+                    log::warn!("looking for clients: {error}");
+                    Vec::new()
+                })
+                .into_iter()
+                .filter(|socket| !known.contains(socket))
+                .collect();
+            for sockets in new.chunks(AT_ONCE) {
+                let asked: Vec<_> = sockets
+                    .iter()
+                    .cloned()
+                    .map(|socket| {
+                        let messages = messages.clone();
+                        smol::spawn(async move {
+                            let id = socket.clone();
+                            Client::connect(&socket, discovery::TIMEOUT, move |event| {
+                                messages.try_send(Message::Main(id.clone(), event)).ok();
+                            })
+                            .await
+                            .ok()
+                        })
+                    })
+                    .collect();
+                for client in asked {
+                    found.extend(client.await);
+                }
+            }
+            messages.try_send(Message::Scanned(found)).ok();
+        }));
+    }
+
+    fn add(&mut self, client: Client) {
+        if !client.connected() {
+            return;
+        }
+        let id = client.socket_path().to_owned();
+        let mut game = Game {
+            profile: client.profile().unwrap_or_else(|| "Relapse".into()),
+            ready: client.main().ready(),
+            session: client.main().session(),
+            client: Arc::new(client),
+            output: Output::default(),
+            keep: None,
+        };
+        self.follow(&mut game);
+        self.games.insert(id, game);
+    }
+
+    fn on_main(&mut self, id: PathBuf, event: main_channel::Event) {
+        match event {
+            main_channel::Event::Status { ready, session } => {
+                // One that isn't added yet says so itself once it is.
+                let Some(mut game) = self.games.remove(&id) else {
+                    return;
+                };
+                if (game.ready, game.session) != (ready, session) {
+                    (game.ready, game.session) = (ready, session);
+                    self.follow(&mut game);
+                }
+                self.games.insert(id, game);
+                self.report(false);
+            }
+            main_channel::Event::Log { level, text } => {
+                if let Some(game) = self.games.get(&id) {
+                    print(&self.events, &game.profile, &level, text);
+                }
+            }
+            main_channel::Event::Closed(_) => {
+                // Not if it's the end of an earlier connection to the same socket.
+                if self
+                    .games
+                    .get(&id)
+                    .is_some_and(|game| !game.client.connected())
+                {
+                    self.games.remove(&id);
+                    self.report(false);
+                }
+            }
+        }
+    }
+
+    /// A game arrived, reloaded or went away.
+    fn follow(&self, game: &mut Game) {
+        game.keep = None;
+        game.output = Output::default();
+        if game.ready {
+            game.keep = Some(smol::spawn(keep_output(
+                game.client.clone(),
+                game.output.clone(),
+                game.profile.clone(),
+                self.events.clone(),
+            )));
+        }
+    }
+
+    fn report(&mut self, asked: bool) {
+        let mut clients: Vec<Running> = self
+            .games
+            .iter()
+            .map(|(id, game)| Running {
+                id: id.clone(),
+                profile: game.profile.clone(),
+                ready: game.ready,
+            })
+            .collect();
+        clients.sort_by_key(|client| (client.profile.to_lowercase(), client.id.clone()));
+        if asked || self.reported.as_ref() != Some(&clients) {
+            self.reported = Some(clients.clone());
+            self.events.try_send(Event::Clients(clients)).ok();
+        }
+    }
+
+    fn execute(&self, id: &Path, name: &str, source: &str) {
+        let Some(game) = self.games.get(id) else {
+            let error = crate::Error::new(ErrorCode::Disconnected, "The client is gone.");
+            let profile = crate::client::profile(id).unwrap_or_default();
+            let result = Err(error);
+            self.events.try_send(Event::Sent { profile, result }).ok();
+            return;
+        };
+        let main = game.client.main();
+        let has_output = lock(&game.output).as_ref().is_some_and(Channel::connected);
+        // Through the output script, so prints come back and errors say where they happened.
+        let sent = if has_output {
+            let source = format!(
+                "getgenv().{OUTPUT_KEY}.execute({}, {})",
+                lua_string(source),
+                lua_string(name)
+            );
+            smol::spawn(main.execute(&source, "relapsegtk-execute.luau"))
+        } else {
+            smol::spawn(main.execute(source, name))
+        };
+        let (events, profile) = (self.events.clone(), game.profile.clone());
+        smol::spawn(async move {
+            let result = sent.await;
+            events.try_send(Event::Sent { profile, result }).ok();
+        })
+        .detach();
+    }
+}
+
+fn lock(output: &Output) -> std::sync::MutexGuard<'_, Option<Channel>> {
+    output.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn print(events: &Sender<Event>, profile: &str, level: &str, text: String) {
+    events
+        .try_send(Event::Output {
+            profile: profile.to_owned(),
+            level: level.to_owned(),
+            text,
+        })
+        .ok();
+}
+
+/// Relapse can take a script and lose it while a game starts, so this keeps sending the output
+/// script until its channel answers, and again if the channel goes away.
+async fn keep_output(client: Arc<Client>, output: Output, profile: String, events: Sender<Event>) {
+    let mut attempt = 0;
+    loop {
+        match open_output(&client, &profile, &events).await {
+            Ok((channel, closed)) => {
+                attempt = 0;
+                *lock(&output) = Some(channel);
+                closed.recv().await.ok();
+                *lock(&output) = None;
+            }
+            // Scripts still run without it.
+            Err(error) => log::info!("{profile}: no output yet: {error}"),
+        }
+        let wait = BACKOFF[attempt.min(BACKOFF.len() - 1)];
+        attempt += 1;
+        Timer::after(Duration::from_secs(wait)).await;
+    }
+}
+
+async fn open_output(
+    client: &Client,
+    profile: &str,
+    events: &Sender<Event>,
+) -> Result<(Channel, Receiver<()>)> {
+    client
+        .main()
+        .execute(OUTPUT_SCRIPT, "relapsegtk-session.luau")
+        .await?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let (closing, closed) = bounded(1);
+        let (profile, events) = (profile.to_owned(), events.clone());
+        let opened = client
+            .open_channel(
+                OUTPUT_CHANNEL,
+                transport::OPEN_TIMEOUT,
+                move |event| match event {
+                    transport::Event::Message(message) => receive(&message, &profile, &events),
+                    transport::Event::Closed(_) => {
+                        closing.try_send(()).ok();
+                    }
+                },
+            )
+            .await;
+        match opened {
+            Ok(channel) => {
+                channel
+                    .send(&json!({ "op": "configure", "version": 2, "redirect": true }))
+                    .await?;
+                return Ok((channel, closed));
+            }
+            // The script hasn't opened its channel yet.
+            Err(error) if error.code == ErrorCode::ChannelRejected && Instant::now() < deadline => {
+                Timer::after(Duration::from_millis(250)).await;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn receive(message: &Value, profile: &str, events: &Sender<Event>) {
+    let (Some("output"), Some(entries)) = (message["type"].as_str(), message["entries"].as_array())
+    else {
+        return;
+    };
+    for entry in entries {
+        if let Some(text) = entry["text"].as_str() {
+            let level = entry["level"].as_str().unwrap_or("print");
+            print(events, profile, level, text.to_owned());
+        }
+    }
+    if let Some(dropped) = message["dropped"].as_f64().filter(|dropped| *dropped > 0.) {
+        let text = format!("{dropped} messages dropped: output arrived too quickly.");
+        print(events, profile, "warn", text);
+    }
+}
+
+/// A quoted Luau string holding exactly `text`.
+fn lua_string(text: &str) -> String {
+    let mut quoted = String::with_capacity(text.len() + 2);
+    quoted.push('"');
+    for character in text.chars() {
+        match character {
+            '\\' => quoted.push_str("\\\\"),
+            '"' => quoted.push_str("\\\""),
+            '\n' => quoted.push_str("\\n"),
+            '\r' => quoted.push_str("\\r"),
+            '\0' => quoted.push_str("\\000"),
+            _ => quoted.push(character),
+        }
+    }
+    quoted.push('"');
+    quoted
+}

@@ -15,6 +15,10 @@ use gpui::{
 };
 use language::{Bias, Buffer, BufferEvent, DiskState, LineEnding, Point};
 use project::Project;
+use relapse_sdk::{
+    discovery,
+    link::{Event, Link, Running},
+};
 use search::{BufferSearchBar, buffer_search::Deploy};
 use smol::channel::Receiver;
 use ui::Tooltip;
@@ -28,7 +32,6 @@ use crate::{
     palette::{Choice, Command, Palette, PaletteEvent},
     prefs::{self, Prefs},
     problems::{self, Problem},
-    relapse::{self, Client, Link},
     settings_page::{SettingsEvent, SettingsPage, swap_look, zoom},
     sidebar::{Sidebar, SidebarEvent, file_name},
     state::{SavedTab, State},
@@ -303,9 +306,9 @@ pub struct Shell {
     jump: Option<Jump>,
     split_share: f32,
     link: Link,
-    clients: Vec<Client>,
+    clients: Vec<Running>,
     /// The picked client's id. Kept while it is away, so a reload doesn't move the target.
-    target: Option<String>,
+    target: Option<PathBuf>,
     picker_open: bool,
     focus: FocusHandle,
     window: ((f32, f32), bool),
@@ -356,7 +359,11 @@ impl Shell {
             SettingsEvent::Failed(text) => this.say("error", text, cx),
         })
         .detach();
-        let (link, events) = Link::start();
+        let (link, events) = Link::start(
+            std::env::var_os("RELAPSE_IDE_SOCKET_DIR")
+                .unwrap_or_else(|| discovery::DIRECTORY.into())
+                .into(),
+        );
         cx.spawn(async move |this, cx| {
             while let Ok(event) = events.recv().await {
                 if this
@@ -1499,7 +1506,7 @@ impl Shell {
         }
     }
 
-    fn target(&self) -> Option<&Client> {
+    fn target(&self) -> Option<&Running> {
         match &self.target {
             Some(id) => self.clients.iter().find(|client| &client.id == id),
             None => self
@@ -1552,33 +1559,27 @@ impl Shell {
 
     // Relapse
 
-    fn on_relapse(&mut self, event: relapse::Event, cx: &mut Context<Self>) {
+    fn on_relapse(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
-            relapse::Event::Clients { clients } => {
+            Event::Clients(clients) => {
                 if self.clients != clients {
                     self.clients = clients;
                     cx.notify();
                 }
             }
-            relapse::Event::Result {
-                profile, ok: true, ..
+            Event::Sent {
+                profile,
+                result: Ok(()),
             } => self.say("info", &format!("Sent to {profile}"), cx),
-            relapse::Event::Result {
-                profile, detail, ..
-            } => {
-                let detail = detail.unwrap_or_else(|| "Relapse refused the script.".into());
-                self.say("error", &format!("[{profile}] {detail}"), cx);
-            }
-            relapse::Event::Output {
+            Event::Sent {
+                profile,
+                result: Err(error),
+            } => self.say("error", &format!("[{profile}] {error}"), cx),
+            Event::Output {
                 profile,
                 level,
                 text,
             } => self.say(&level, &format!("[{profile}] {text}"), cx),
-            relapse::Event::Stopped(reason) => {
-                self.clients.clear();
-                self.say("error", &reason, cx);
-                cx.notify();
-            }
         }
     }
 

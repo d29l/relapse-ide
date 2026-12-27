@@ -11,7 +11,6 @@ mod output;
 mod palette;
 mod prefs;
 mod problems;
-mod relapse;
 mod settings_page;
 mod shell;
 mod sidebar;

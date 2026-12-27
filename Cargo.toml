@@ -43,6 +43,7 @@ members = [
     "crates/language_model_core",
     "crates/lsp",
     "crates/luau-syntax",
+    "crates/relapse-sdk",
     "crates/managed_resources",
     "crates/markdown",
     "crates/menu",

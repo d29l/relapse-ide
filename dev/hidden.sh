@@ -4,7 +4,7 @@
 #   dev/hidden.sh <out-dir> <test.sh> [file to open...]
 #
 # Own HOME and XDG folders, no session bus, fake sockets: never the real screen, settings,
-# scripts or game. The test script gets: shot <name>, drive <steps...>, $home, $lib, $out, $app.
+# scripts or game. The test script gets: shot <name>, drive <steps...>, start [files], stop [kill], $home, $lib, $out.
 # MOCK sets the fake clients ("Default Alt:never"; "" for none).
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -19,7 +19,7 @@ export home=$base/home xdg=$base/xdg sock=$base/s lib=$base/home/.config/relapse
 mkdir -p "$home/.config" "$home/.local/share" "$home/.local/state" "$home/.cache" "$xdg" "$sock" "$lib"
 chmod 700 "$xdg"
 pids=()
-cleanup() { for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done; wait 2>/dev/null || true; rm -rf "$base"; }
+cleanup() { for p in $(cat "$base/app.pid" 2>/dev/null) "${pids[@]}"; do kill "$p" 2>/dev/null || true; done; wait 2>/dev/null || true; rm -rf "$base"; }
 trap cleanup EXIT
 if [ -n "${LIBRARY:-}" ]; then cp -r "$LIBRARY/." "$lib/"; fi
 
@@ -45,25 +45,38 @@ fi
 if [ -n "${SETTINGS_FOR_ZED:-}" ]; then mkdir -p "$home/.config/zed"; cp "$SETTINGS_FOR_ZED" "$home/.config/zed/settings.json"; fi
 files=()
 for f in "$@"; do files+=("${f/#@lib/$lib}"); done
-# shellcheck disable=SC2086
-env -i HOME="$home" PATH=/usr/bin:/bin XDG_RUNTIME_DIR="$xdg" WAYLAND_DISPLAY=wayland-1 \
-  XDG_CONFIG_HOME="$home/.config" XDG_DATA_HOME="$home/.local/share" XDG_STATE_HOME="$home/.local/state" XDG_CACHE_HOME="$home/.cache" \
-  DBUS_SESSION_BUS_ADDRESS=disabled: RELAPSE_IDE_SOCKET_DIR="$sock" RUST_BACKTRACE=1 ${APPENV:-} \
-  ${WRAP:-} "$bin" "${files[@]}" >"$out/app.log" 2>&1 &
-export app=$!
-pids+=("$app")
-
-export XDG_RUNTIME_DIR=$xdg WAYLAND_DISPLAY=wayland-1 root
+export bin base root APPENV=${APPENV:-} WRAP=${WRAP:-} START=${START:-1.5}
+# Starts the app and waits for its window (right after a build the program is still being written
+# to disk). Tests can end it with `stop` and start it again.
+start() {
+  # shellcheck disable=SC2086
+  env -i HOME="$home" PATH=/usr/bin:/bin XDG_RUNTIME_DIR="$xdg" WAYLAND_DISPLAY=wayland-1 \
+    XDG_CONFIG_HOME="$home/.config" XDG_DATA_HOME="$home/.local/share" XDG_STATE_HOME="$home/.local/state" XDG_CACHE_HOME="$home/.cache" \
+    DBUS_SESSION_BUS_ADDRESS=disabled: RELAPSE_IDE_SOCKET_DIR="$sock" RUST_BACKTRACE=1 $APPENV \
+    $WRAP "$bin" "$@" >>"$out/app.log" 2>&1 7>&- 8<&- &
+  app=$!; echo "$app" >"$base/app.pid"; export app
+  for _ in $(seq 150); do has_window && break; sleep 0.1; done
+  sleep "$START"
+}
+has_window() { swaymsg -t get_tree | grep -q '"app_id": "relapse-ide\|"app_id": "dev.zed'; }
+# Closes the window like a click on its x does, or "kill": ends it without a goodbye.
+stop() {
+  app=$(cat "$base/app.pid")
+  if [ "${1:-}" = kill ]; then kill -9 "$app"; else swaymsg -q kill; fi
+  for _ in $(seq 50); do kill -0 "$app" 2>/dev/null || break; sleep 0.1; done
+  ! kill -0 "$app" 2>/dev/null || { echo "the app did not end"; return 1; }
+}
 shot() { grim "$out/$1.png"; }
 drive() {
   python3 -I -c 'import json, sys; print(json.dumps(sys.argv[1:]))' "$@" >&7
   local reply; read -r reply <&8 || { cat "$out/drive.log"; return 1; }
 }
-export -f shot drive
-# Right after a build the program is still being written to disk, so wait for its window.
-export SWAYSOCK=$(ls "$xdg"/sway-ipc.*.sock)
-for _ in $(seq 150); do swaymsg -t get_tree | grep -q '"app_id": "relapse-ide\|"app_id": "dev.zed' && break; sleep 0.1; done
-sleep "${START:-1.5}"
-kill -0 "$app" 2>/dev/null || { echo "the app ended early"; tail -30 "$out/app.log"; exit 1; }
+alive() { kill -0 "$(cat "$base/app.pid")" 2>/dev/null || { echo "the app ended $1"; tail -30 "$out/app.log"; exit 1; }; }
+export -f start stop shot drive has_window
+export XDG_RUNTIME_DIR=$xdg WAYLAND_DISPLAY=wayland-1
+SWAYSOCK=$(ls "$xdg"/sway-ipc.*.sock); export SWAYSOCK
+rm -f "$out/app.log"
+start "${files[@]}"
+alive early
 bash -euo pipefail "$test"
-kill -0 "$app" 2>/dev/null || { echo "the app ended during the test"; tail -30 "$out/app.log"; exit 1; }
+alive "during the test"

@@ -1999,6 +1999,7 @@ impl Editor {
             this.update(cx, |this, cx| {
                 if this.sticky_headers.as_ref() != Some(&sticky_headers) {
                     this.sticky_headers = Some(sticky_headers);
+                    this.colorize_brackets(false, cx);
                     cx.notify();
                 }
             })

@@ -2,28 +2,41 @@
 //! Relapse IDE: an editor for Relapse, on code copied from Zed (GPL-3.0-or-later).
 
 mod assets;
+mod instance;
 mod look;
 mod luau;
+mod menu;
 mod output;
+mod prefs;
+mod problems;
 mod relapse;
+mod settings_page;
 mod shell;
 mod sidebar;
+mod state;
 
 use std::{path::PathBuf, sync::Arc};
 
 use client::{Client, UserStore};
 use fs::{Fs, RealFs};
 use gpui::{
-    App, AppContext as _, BorrowAppContext as _, Bounds, KeyBinding, WindowBackgroundAppearance,
-    WindowBounds, WindowDecorations, WindowOptions, px, size,
+    App, AppContext as _, Bounds, KeyBinding, WindowBackgroundAppearance, WindowBounds,
+    WindowDecorations, WindowOptions, px, size,
 };
 use http_client::{BlockedHttpClient, HttpClientWithUrl};
 use language::LanguageRegistry;
 use managed_resources::{ManagedResourceStore, ResourcePermission};
 use project::{LocalProjectFlags, Project};
-use settings::{KeymapFile, SettingsStore};
+use settings::KeymapFile;
+use smol::channel::Receiver;
 
-use crate::shell::{CloseTab, Execute, NewTab, Save, Shell, ToggleSplit};
+use crate::{
+    shell::{
+        Bigger, CloseTab, Execute, FindFile, GoToLine, NewTab, NextTab, NormalSize, OpenFile,
+        PreviousTab, ReopenTab, Save, Settings, Shell, Smaller, ToggleSplit,
+    },
+    state::State,
+};
 
 const APP_ID: &str = "relapse-ide";
 
@@ -34,12 +47,15 @@ fn main() {
         .skip(1)
         .map(|path| std::path::absolute(&path).unwrap_or_else(|_| path.into()))
         .collect();
+    let Some(more_files) = instance::claim(&files) else {
+        return;
+    };
     let app = gpui_platform::application().with_assets(assets::Assets);
     let fs: Arc<dyn Fs> = RealFs::new(None, app.background_executor());
-    app.run(move |cx| start(files, fs, cx));
+    app.run(move |cx| start(files, more_files, fs, cx));
 }
 
-fn start(files: Vec<PathBuf>, fs: Arc<dyn Fs>, cx: &mut App) {
+fn start(files: Vec<PathBuf>, more_files: Receiver<Vec<PathBuf>>, fs: Arc<dyn Fs>, cx: &mut App) {
     release_channel::init(
         env!("CARGO_PKG_VERSION").parse().expect("a valid version"),
         cx,
@@ -72,15 +88,12 @@ fn start(files: Vec<PathBuf>, fs: Arc<dyn Fs>, cx: &mut App) {
         assets::text("themes/relapse.json").as_bytes(),
     )
     .expect("the built-in theme is valid");
-    let settings = assets::text("settings.json");
-    let result =
-        cx.update_global(|store: &mut SettingsStore, cx| store.set_user_settings(&settings, cx));
-    if let Some(error) = result.parse_error() {
-        log::error!("built-in settings: {error}");
-    }
+    prefs::load(cx);
 
     Project::init(&client, cx);
     editor::init(cx);
+    search::init(cx);
+    menu::init(cx);
 
     let languages = LanguageRegistry::new(cx.background_executor().clone());
     luau::register(&languages).expect("the built-in Luau rules are valid");
@@ -112,10 +125,44 @@ fn start(files: Vec<PathBuf>, fs: Arc<dyn Fs>, cx: &mut App) {
             KeyBinding::new("f5", Execute, context),
             KeyBinding::new("ctrl-t", NewTab, context),
             KeyBinding::new("ctrl-n", NewTab, context),
+            KeyBinding::new("ctrl-o", OpenFile, context),
             KeyBinding::new("ctrl-w", CloseTab, context),
+            KeyBinding::new("ctrl-shift-t", ReopenTab, context),
+            KeyBinding::new("ctrl-tab", NextTab, context),
+            KeyBinding::new("ctrl-shift-tab", PreviousTab, context),
+            KeyBinding::new("ctrl-pagedown", NextTab, context),
+            KeyBinding::new("ctrl-pageup", PreviousTab, context),
             KeyBinding::new("ctrl-\\", ToggleSplit, context),
+            KeyBinding::new("ctrl-p", FindFile, context),
+            KeyBinding::new("ctrl-g", GoToLine, context),
+            KeyBinding::new("ctrl-,", Settings, context),
+            KeyBinding::new("ctrl-=", Bigger, context),
+            KeyBinding::new("ctrl-+", Bigger, context),
+            KeyBinding::new("ctrl--", Smaller, context),
+            KeyBinding::new("ctrl-0", NormalSize, context),
         ]);
     }
+    for context in [
+        "FileSearch > Editor",
+        "NameBox > Editor",
+        "LineBox > Editor",
+    ] {
+        cx.bind_keys([
+            KeyBinding::new("enter", ::menu::Confirm, Some(context)),
+            KeyBinding::new("escape", ::menu::Cancel, Some(context)),
+            KeyBinding::new("down", ::menu::SelectNext, Some(context)),
+            KeyBinding::new("up", ::menu::SelectPrevious, Some(context)),
+        ]);
+    }
+    let dialog = Some("Dialog");
+    cx.bind_keys([
+        KeyBinding::new("enter", ::menu::Confirm, dialog),
+        KeyBinding::new("escape", ::menu::Cancel, dialog),
+        KeyBinding::new("tab", ::menu::SelectNext, dialog),
+        KeyBinding::new("left", ::menu::SelectNext, dialog),
+        KeyBinding::new("shift-tab", ::menu::SelectPrevious, dialog),
+        KeyBinding::new("right", ::menu::SelectPrevious, dialog),
+    ]);
 
     cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() {
@@ -123,10 +170,16 @@ fn start(files: Vec<PathBuf>, fs: Arc<dyn Fs>, cx: &mut App) {
         }
     })
     .detach();
-    let bounds = Bounds::centered(None, size(px(1560.), px(1051.)), cx);
+    let state = State::load();
+    let (width, height) = state.window;
+    let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
     let window = cx.open_window(
         WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_bounds: Some(if state.maximized {
+                WindowBounds::Maximized(bounds)
+            } else {
+                WindowBounds::Windowed(bounds)
+            }),
             titlebar: Some(gpui::TitlebarOptions {
                 title: Some("Relapse IDE".into()),
                 ..Default::default()
@@ -137,7 +190,7 @@ fn start(files: Vec<PathBuf>, fs: Arc<dyn Fs>, cx: &mut App) {
             app_id: Some(APP_ID.into()),
             ..Default::default()
         },
-        |window, cx| cx.new(|cx| Shell::new(project, files, window, cx)),
+        |window, cx| cx.new(|cx| Shell::new(project, state, files, more_files, window, cx)),
     );
     cx.spawn(async move |cx| {
         window.await.expect("the window opens");

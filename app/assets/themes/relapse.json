@@ -39,7 +39,7 @@
     "status_bar.background": "#f3f6fa",
     "title_bar.background": "#ffffff",
     "title_bar.inactive_background": "#ffffff",
-    "toolbar.background": "#f3f6fa",
+    "toolbar.background": "#ffffff",
     "tab_bar.background": "#f3f6fa",
     "tab.inactive_background": "#f3f6fa",
     "tab.active_background": "#f9fbfd",

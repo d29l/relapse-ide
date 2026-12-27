@@ -1,73 +1,216 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The window: title bar, navigation and tabs, editors, action bar and footer.
 
-use std::path::{Path, PathBuf};
-
-use editor::{Editor, EditorEvent};
-use gpui::{
-    AnyElement, App, ClipboardItem, Context, CursorStyle, Decorations, Entity, FocusHandle,
-    Focusable, MouseButton, MouseDownEvent, PromptLevel, SharedString, StyleRefinement,
-    TaskExt as _, Window, actions, deferred, div, prelude::*, px,
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
 };
-use language::{Buffer, LineEnding, Point};
+
+use editor::{Editor, EditorEvent, SelectionEffects, actions as editing};
+use gpui::{
+    AnyElement, App, ClipboardItem, Context, CursorStyle, Decorations, DragMoveEvent, Empty,
+    Entity, EntityId, ExternalPaths, FocusHandle, Focusable, MouseButton, MouseDownEvent,
+    PathPromptOptions, PromptLevel, SharedString, StyleRefinement, Subscription, Task,
+    TaskExt as _, Window, WindowBounds, actions, deferred, div, prelude::*, px,
+};
+use language::{Bias, Buffer, BufferEvent, DiskState, LineEnding, Point};
 use project::Project;
+use search::BufferSearchBar;
+use smol::channel::Receiver;
+use ui::Tooltip;
+use workspace::ToolbarItemView as _;
 
 use crate::{
     look::*,
-    output::Output,
+    menu::{HasMenu, Menu},
+    output::{GoTo, Output},
+    prefs::{self, Prefs},
+    problems::{self, Problem},
     relapse::{self, Client, Link},
-    sidebar::{OpenFile, Sidebar},
+    settings_page::{SettingsEvent, SettingsPage, zoom},
+    sidebar::{Sidebar, SidebarEvent, file_name},
+    state::{SavedTab, State},
 };
 
-actions!(relapse_ide, [Save, Execute, NewTab, CloseTab, ToggleSplit]);
+actions!(
+    relapse_ide,
+    [
+        Save,
+        Execute,
+        NewTab,
+        OpenFile,
+        CloseTab,
+        ReopenTab,
+        NextTab,
+        PreviousTab,
+        ToggleSplit,
+        FindFile,
+        GoToLine,
+        Settings,
+        Bigger,
+        Smaller,
+        NormalSize,
+    ]
+);
 
 struct Tab {
     buffer: Entity<Buffer>,
-    path: Option<PathBuf>,
-    /// The second one is made the first time the tab is shown split.
-    editors: Vec<Entity<Editor>>,
+    /// Tells tabs without a file apart.
+    number: usize,
+    /// One for each pane, made the first time it's shown there.
+    editors: [Option<Entity<Editor>>; 2],
+    /// Where the cursor and the scrolling were before the restart.
+    place: Option<((u32, u32), f64)>,
+    _events: Subscription,
 }
 
 impl Tab {
-    fn name(&self) -> SharedString {
-        match self.path.as_deref().and_then(Path::file_name) {
-            Some(name) => name.to_string_lossy().into_owned().into(),
+    fn id(&self) -> EntityId {
+        self.buffer.entity_id()
+    }
+
+    /// Asked for each time: it changes when the file is renamed.
+    fn path(&self, cx: &App) -> Option<PathBuf> {
+        Some(self.buffer.read(cx).file()?.as_local()?.abs_path(cx))
+    }
+
+    fn name(&self, cx: &App) -> SharedString {
+        match self.path(cx) {
+            Some(path) => file_name(&path),
+            None if self.number > 1 => format!("Untitled {}", self.number).into(),
             None => "Untitled".into(),
         }
     }
+
+    fn file_gone(&self, cx: &App) -> bool {
+        let buffer = self.buffer.read(cx);
+        buffer
+            .file()
+            .is_some_and(|file| matches!(file.disk_state(), DiskState::Deleted))
+    }
+
+    /// Has text that isn't in a file.
+    fn unsaved(&self, cx: &App) -> bool {
+        let buffer = self.buffer.read(cx);
+        buffer.is_dirty() || (self.file_gone(cx) && !buffer.is_empty())
+    }
+}
+
+struct Pane {
+    /// The tab it shows.
+    tab: EntityId,
+    search: Entity<BufferSearchBar>,
+    /// The editor the search bar looks in.
+    searched: Option<EntityId>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    Editor,
+    Settings,
+}
+
+/// The lines between the parts of the window.
+#[derive(Clone, Copy, PartialEq)]
+enum Edge {
+    Sidebar,
+    Output,
+    Split,
+}
+
+/// Being dragged.
+struct DraggedEdge(Edge);
+struct DraggedTab(EntityId, SharedString);
+
+struct TabGhost(SharedString);
+
+impl Render for TabGhost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(11.))
+            .py(px(6.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(color(OUTLINE))
+            .bg(color(RAISED))
+            .font_family(UI_FONT)
+            .child(label(self.0.clone(), 12., STRONG))
+    }
+}
+
+struct LineBox {
+    pane: usize,
+    field: Entity<Editor>,
+    _events: Subscription,
 }
 
 pub struct Shell {
     project: Entity<Project>,
     tabs: Vec<Tab>,
-    active: usize,
-    split: bool,
+    /// One, or two when split.
+    panes: Vec<Pane>,
+    /// The pane that has or last had the cursor. Save, Execute and the rest work on its tab.
+    pane: usize,
+    page: Page,
+    closed: Vec<PathBuf>,
     sidebar: Entity<Sidebar>,
     output: Entity<Output>,
+    settings: Entity<SettingsPage>,
+    line_box: Option<LineBox>,
+    menu: Option<Menu>,
+    sidebar_width: f32,
+    output_height: f32,
+    split_share: f32,
     link: Link,
     clients: Vec<Client>,
     /// The picked client's id. Kept while it is away, so a reload doesn't move the target.
     target: Option<String>,
     picker_open: bool,
     focus: FocusHandle,
+    window: ((f32, f32), bool),
+    /// The tabs of the last start are still being opened: nothing may be remembered yet.
+    restoring: bool,
+    remembering: Option<Task<()>>,
 }
 
-fn scripts_folder() -> PathBuf {
-    std::env::var_os("RELAPSE_IDE_SCRIPTS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| paths::home_dir().join(".config/relapse/scripts"))
+impl HasMenu for Shell {
+    fn menu(&mut self) -> &mut Option<Menu> {
+        &mut self.menu
+    }
 }
 
 impl Shell {
     pub fn new(
         project: Entity<Project>,
+        state: State,
         files: Vec<PathBuf>,
+        more_files: Receiver<Vec<PathBuf>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let sidebar = cx.new(|cx| Sidebar::new(&project, scripts_folder(), cx));
-        cx.subscribe_in(&sidebar, window, |this, _, OpenFile(path), window, cx| {
-            this.open(path.clone(), window, cx)
+        // Zed's parts (menus, search bar) measure in this.
+        window.set_rem_size(px(14.));
+        let scripts = prefs::scripts_folder(cx);
+        let sidebar = cx.new(|cx| Sidebar::new(project.clone(), scripts, &state, window, cx));
+        cx.subscribe_in(&sidebar, window, Self::on_sidebar).detach();
+        let output = cx.new(Output::new);
+        cx.subscribe_in(&output, window, |this, _, GoTo(buffer, at), window, cx| {
+            this.go_to(buffer.entity_id(), *at, window, cx)
+        })
+        .detach();
+        let settings = cx.new(|_| SettingsPage);
+        cx.subscribe(&settings, |this, _, event, cx| match event {
+            SettingsEvent::ScriptsFolder => {
+                let folder = prefs::scripts_folder(cx);
+                this.sidebar
+                    .update(cx, |sidebar, cx| sidebar.set_folder(folder, cx));
+            }
+            SettingsEvent::Problems => {
+                for tab in &this.tabs {
+                    Self::check(&tab.buffer, cx);
+                }
+            }
+            SettingsEvent::Failed(text) => this.say("error", text, cx),
         })
         .detach();
         let (link, events) = Link::start();
@@ -82,37 +225,300 @@ impl Shell {
             }
         })
         .detach();
+        cx.spawn_in(window, async move |this, cx| {
+            while let Ok(files) = more_files.recv().await {
+                let shown = this.update_in(cx, |this, window, cx| {
+                    window.activate_window();
+                    for file in files {
+                        this.open(file, window, cx);
+                    }
+                });
+                if shown.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.observe_window_bounds(window, |this, window, cx| this.measure(window, cx))
+            .detach();
+        let this = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            this.update(cx, |this, cx| this.remember_now(cx)).ok();
+            true
+        });
+        let focus = cx.focus_handle();
+        // A click on an empty spot of the window: the cursor stays in the code.
+        cx.on_focus(&focus, window, |this, window, cx| {
+            if this.page == Page::Editor {
+                this.focus_editor(window, cx);
+            }
+        })
+        .detach();
         let mut this = Self {
             project,
             tabs: Vec::new(),
-            active: 0,
-            split: std::env::var_os("RELAPSE_IDE_SPLIT").is_some(),
+            panes: Vec::new(),
+            pane: 0,
+            page: Page::Editor,
+            closed: Vec::new(),
             sidebar,
-            output: cx.new(Output::new),
+            output,
+            settings,
+            line_box: None,
+            menu: None,
+            sidebar_width: state.sidebar,
+            output_height: state.output,
+            split_share: state.split,
             link,
             clients: Vec::new(),
             target: None,
             picker_open: false,
-            focus: cx.focus_handle(),
+            focus,
+            window: (state.window, state.maximized),
+            restoring: true,
+            remembering: None,
         };
-        if files.is_empty() {
-            this.new_tab(window, cx);
-        }
-        for file in files {
-            this.open(file, window, cx);
-        }
+        this.restore(state, files, window, cx);
         this
+    }
+
+    // From the last start and for the next one
+
+    fn restore(
+        &mut self,
+        state: State,
+        files: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            let mut opened = Vec::new();
+            for saved in state.tabs {
+                let buffer = match &saved.path {
+                    Some(path) if saved.unsaved.is_none() && !path.is_file() => None,
+                    Some(path) => {
+                        let buffer = this.update(cx, |this, cx| {
+                            this.project
+                                .update(cx, |project, cx| project.open_local_buffer(path, cx))
+                        })?;
+                        match buffer.await {
+                            Ok(buffer) => Some(buffer),
+                            Err(error) => {
+                                log::error!("{}: {error:#}", path.display());
+                                // Its unsaved text must not go down with it.
+                                match saved.unsaved {
+                                    Some(_) => Some(this.update(cx, |this, cx| this.blank(cx))?),
+                                    None => None,
+                                }
+                            }
+                        }
+                    }
+                    None => Some(this.update(cx, |this, cx| this.blank(cx))?),
+                };
+                opened.push(buffer.map(|buffer| (buffer, saved)));
+            }
+            this.update_in(cx, |this, window, cx| {
+                let mut ids = Vec::new();
+                for tab in opened {
+                    ids.push(tab.map(|(buffer, saved)| this.restore_tab(buffer, saved, cx)));
+                }
+                for id in state.panes.iter().take(2) {
+                    if let Some(Some(id)) = ids.get(*id) {
+                        this.add_pane(*id, window, cx);
+                    }
+                }
+                if this.panes.is_empty()
+                    && let Some(tab) = this.tabs.first()
+                {
+                    this.add_pane(tab.id(), window, cx);
+                }
+                this.restoring = false;
+                if this.tabs.is_empty() && files.is_empty() {
+                    this.new_tab(window, cx);
+                } else {
+                    this.focus_editor(window, cx);
+                }
+                for file in files {
+                    this.open(file, window, cx);
+                }
+                cx.notify();
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
+    fn restore_tab(
+        &mut self,
+        buffer: Entity<Buffer>,
+        saved: SavedTab,
+        cx: &mut Context<Self>,
+    ) -> EntityId {
+        if let Some(text) = saved.unsaved {
+            buffer.update(cx, |buffer, cx| {
+                let written = buffer
+                    .saved_mtime()
+                    .and_then(|time| time.to_seconds_and_nanos_for_persistence());
+                buffer.set_text(text, cx);
+                buffer.finalize_last_transaction();
+                // The file was written since: saving asks first.
+                if buffer.file().is_some() && written != saved.written {
+                    buffer.set_conflict();
+                }
+            });
+        }
+        let id = self.add_tab(buffer, cx);
+        if let Some(tab) = self.tabs.last_mut() {
+            tab.place = Some((saved.cursor, saved.scroll));
+        }
+        id
+    }
+
+    /// Remembers everything within a second.
+    fn remember(&mut self, cx: &mut Context<Self>) {
+        if self.restoring || self.remembering.is_some() {
+            return;
+        }
+        self.remembering = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            let Ok(state) = this.update(cx, |this, cx| {
+                this.remembering = None;
+                this.state(cx)
+            }) else {
+                return;
+            };
+            cx.background_spawn(async move {
+                if let Err(error) = state.save() {
+                    log::error!("session: {error:#}");
+                }
+            })
+            .detach();
+        }));
+    }
+
+    fn remember_now(&mut self, cx: &mut Context<Self>) {
+        if self.restoring {
+            return;
+        }
+        self.remembering = None;
+        if let Err(error) = self.state(cx).save() {
+            log::error!("session: {error:#}");
+        }
+    }
+
+    fn state(&self, cx: &mut Context<Self>) -> State {
+        let mut state = State {
+            window: self.window.0,
+            maximized: self.window.1,
+            sidebar: self.sidebar_width,
+            output: self.output_height,
+            split: self.split_share,
+            ..Default::default()
+        };
+        self.sidebar.read(cx).remember(&mut state);
+        for tab in &self.tabs {
+            let unsaved = tab.unsaved(cx);
+            let path = tab.path(cx);
+            // An empty new tab isn't worth keeping, unless it's on show.
+            let buffer = tab.buffer.read(cx);
+            let written = buffer
+                .saved_mtime()
+                .and_then(|time| time.to_seconds_and_nanos_for_persistence());
+            // Known to be older than the file: it still is after a restart.
+            let written = written.filter(|_| !buffer.has_conflict());
+            let text = unsaved.then(|| buffer.text());
+            let shown = self
+                .panes
+                .iter()
+                .position(|pane| pane.tab == tab.id())
+                .unwrap_or(0);
+            let editor = tab.editors[shown]
+                .as_ref()
+                .or(tab.editors.iter().flatten().next());
+            let (cursor, scroll) = match editor {
+                Some(editor) => editor.update(cx, |editor, cx| {
+                    let snapshot = editor.display_snapshot(cx);
+                    let head = editor.selections.newest::<Point>(&snapshot).head();
+                    ((head.row, head.column), editor.scroll_position(cx).y)
+                }),
+                None => tab.place.unwrap_or_default(),
+            };
+            state.tabs.push(SavedTab {
+                path,
+                unsaved: text,
+                written,
+                cursor,
+                scroll,
+            });
+        }
+        state.panes = self
+            .panes
+            .iter()
+            .filter_map(|pane| self.tabs.iter().position(|tab| tab.id() == pane.tab))
+            .collect();
+        state
+    }
+
+    fn measure(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.window = match window.window_bounds() {
+            WindowBounds::Windowed(bounds) => {
+                ((bounds.size.width.into(), bounds.size.height.into()), false)
+            }
+            _ => (self.window.0, true),
+        };
+        self.remember(cx);
+    }
+
+    fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.remember_now(cx);
+        window.remove_window();
+    }
+
+    fn on_sidebar(
+        &mut self,
+        _: &Entity<Sidebar>,
+        event: &SidebarEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            SidebarEvent::Open(path) => self.open(path.clone(), window, cx),
+            SidebarEvent::OpenAside(path) => {
+                self.other_pane(window, cx);
+                self.open(path.clone(), window, cx);
+            }
+            SidebarEvent::SaveAs {
+                buffer,
+                path,
+                close,
+            } => self.save_as(buffer.clone(), path.clone(), *close, window, cx),
+            SidebarEvent::Say(text) => self.say("error", text, cx),
+            SidebarEvent::Leave => self.focus_editor(window, cx),
+            SidebarEvent::Changed => self.remember(cx),
+        }
     }
 
     // Tabs
 
     fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(index) = self
+        self.page = Page::Editor;
+        let known = self
             .tabs
             .iter()
-            .position(|tab| tab.path.as_ref() == Some(&path))
-        {
-            self.show(index, window, cx);
+            .find(|tab| tab.path(cx).as_ref() == Some(&path));
+        if let Some(id) = known.map(Tab::id) {
+            self.sidebar
+                .update(cx, |sidebar, cx| sidebar.opened(&path, cx));
+            self.show(id, window, cx);
+            return;
+        }
+        if !path.is_file() {
+            self.say(
+                "warn",
+                &format!("{} isn't there any more.", path.display()),
+                cx,
+            );
+            self.sidebar
+                .update(cx, |sidebar, cx| sidebar.forget(&path, cx));
             return;
         }
         let buffer = self
@@ -124,7 +530,8 @@ impl Shell {
                 Ok(buffer) => {
                     this.sidebar
                         .update(cx, |sidebar, cx| sidebar.opened(&path, cx));
-                    this.add_tab(buffer, Some(path), window, cx);
+                    let id = this.add_tab(buffer, cx);
+                    this.show(id, window, cx);
                 }
                 Err(error) => this.say(
                     "error",
@@ -136,7 +543,32 @@ impl Shell {
         .detach_and_log_err(cx);
     }
 
-    fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Open".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let picked = picked.await;
+            this.update_in(cx, |this, window, cx| match picked {
+                Ok(Ok(Some(files))) => {
+                    for file in files {
+                        this.open(file, window, cx);
+                    }
+                }
+                Ok(Err(error)) => {
+                    this.say("error", &format!("Can't ask for a file: {error:#}"), cx)
+                }
+                _ => {}
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
+    /// An empty script without a file.
+    fn blank(&mut self, cx: &mut Context<Self>) -> Entity<Buffer> {
         let languages = self.project.read(cx).languages().clone();
         let buffer = cx.new(|cx| Buffer::local("", cx));
         let luau = languages.language_for_name("Luau");
@@ -152,144 +584,580 @@ impl Shell {
             }
         })
         .detach_and_log_err(cx);
-        self.add_tab(buffer, None, window, cx);
+        buffer
     }
 
-    fn add_tab(
-        &mut self,
-        buffer: Entity<Buffer>,
-        path: Option<PathBuf>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.page = Page::Editor;
+        let buffer = self.blank(cx);
+        let id = self.add_tab(buffer, cx);
+        self.show(id, window, cx);
+    }
+
+    fn add_tab(&mut self, buffer: Entity<Buffer>, cx: &mut Context<Self>) -> EntityId {
+        let id = buffer.entity_id();
+        if self.tabs.iter().any(|tab| tab.id() == id) {
+            return id;
+        }
+        let number = (1..)
+            .find(|number| {
+                !self
+                    .tabs
+                    .iter()
+                    .any(|tab| tab.number == *number && tab.path(cx).is_none())
+            })
+            .unwrap_or(1);
+        let events = cx.subscribe(
+            &buffer,
+            |this, buffer, event: &BufferEvent, cx| match event {
+                BufferEvent::Edited { .. } => this.remember(cx),
+                BufferEvent::DirtyChanged | BufferEvent::Saved | BufferEvent::Reloaded => {
+                    this.remember(cx);
+                    cx.notify();
+                }
+                BufferEvent::FileHandleChanged => {
+                    if buffer.read(cx).has_conflict() {
+                        this.warn_of_change(buffer, cx);
+                    }
+                    this.remember(cx);
+                    cx.notify();
+                }
+                BufferEvent::Reparsed | BufferEvent::LanguageChanged(_) => Self::check(&buffer, cx),
+                BufferEvent::DiagnosticsUpdated => this.list_problems(cx),
+                _ => {}
+            },
+        );
+        Self::check(&buffer, cx);
         self.tabs.push(Tab {
             buffer,
-            path,
-            editors: Vec::new(),
+            number,
+            editors: [None, None],
+            place: None,
+            _events: events,
         });
-        self.show(self.tabs.len() - 1, window, cx);
+        self.remember(cx);
+        id
     }
 
-    fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.active = index;
+    fn warn_of_change(&self, buffer: Entity<Buffer>, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            // Our own save looks like this too, until it's done.
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            this.update(cx, |this, cx| {
+                let Some(tab) = this.tab(buffer.entity_id()) else {
+                    return;
+                };
+                if buffer.read(cx).has_conflict() {
+                    let text = format!(
+                        "{} was changed by another program. Your unsaved text is still here; saving asks which one to keep.",
+                        tab.name(cx)
+                    );
+                    this.say("warn", &text, cx);
+                }
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
+    fn tab(&self, id: EntityId) -> Option<&Tab> {
+        self.tabs.iter().find(|tab| tab.id() == id)
+    }
+
+    /// The tab in the pane with the cursor.
+    fn active(&self) -> Option<&Tab> {
+        self.tab(self.panes.get(self.pane)?.tab)
+    }
+
+    fn editor(&self) -> Option<&Entity<Editor>> {
+        self.active()?.editors[self.pane].as_ref()
+    }
+
+    fn add_pane(&mut self, tab: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let languages = self.project.read(cx).languages().clone();
+        self.panes.push(Pane {
+            tab,
+            search: cx.new(|cx| BufferSearchBar::new(Some(languages), window, cx)),
+            searched: None,
+        });
         self.make_editors(window, cx);
+    }
+
+    /// Shows a tab in the pane with the cursor.
+    fn show(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        self.page = Page::Editor;
+        match self.panes.get_mut(self.pane) {
+            Some(pane) => pane.tab = id,
+            None => {
+                self.pane = 0;
+                self.add_pane(id, window, cx);
+            }
+        }
+        self.make_editors(window, cx);
+        self.focus_editor(window, cx);
+        self.remember(cx);
+        cx.notify();
+    }
+
+    fn focus_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = self.editor() {
             let focus = editor.focus_handle(cx);
             window.focus(&focus, cx);
         }
-        cx.notify();
     }
 
     fn make_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let wanted = if self.split { 2 } else { 1 };
-        let Some(tab) = self.tabs.get_mut(self.active) else {
-            return;
-        };
-        while tab.editors.len() < wanted {
-            let editor = cx.new(|cx| {
-                Editor::for_buffer(tab.buffer.clone(), Some(self.project.clone()), window, cx)
-            });
-            // Dirty marks and the line and column live outside the editor.
-            cx.subscribe(&editor, |_, _, event: &EditorEvent, cx| {
-                if matches!(
-                    event,
-                    EditorEvent::DirtyChanged
-                        | EditorEvent::Saved
-                        | EditorEvent::SelectionsChanged { .. }
-                ) {
-                    cx.notify();
-                }
-            })
-            .detach();
-            editor.update(cx, |editor, cx| {
-                editor.set_top_padding(8. / 18., window, cx)
-            });
-            tab.editors.push(editor);
+        for side in 0..self.panes.len() {
+            let id = self.panes[side].tab;
+            let Some(index) = self.tabs.iter().position(|tab| tab.id() == id) else {
+                continue;
+            };
+            if self.tabs[index].editors[side].is_none() {
+                let editor = self.new_editor(index, side, window, cx);
+                self.tabs[index].editors[side] = Some(editor);
+            }
+            let Some(editor) = self.tabs[index].editors[side].clone() else {
+                continue;
+            };
+            let pane = &mut self.panes[side];
+            if pane.searched != Some(editor.entity_id()) {
+                pane.searched = Some(editor.entity_id());
+                pane.search.update(cx, |search, cx| {
+                    search.set_active_pane_item(Some(&editor), window, cx);
+                });
+            }
         }
     }
 
-    fn editor(&self) -> Option<&Entity<Editor>> {
-        self.tabs.get(self.active)?.editors.first()
+    fn new_editor(
+        &mut self,
+        index: usize,
+        side: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Editor> {
+        let tab = &self.tabs[index];
+        let editor = cx.new(|cx| {
+            Editor::for_buffer(tab.buffer.clone(), Some(self.project.clone()), window, cx)
+        });
+        // The line and column are drawn outside the editor.
+        cx.subscribe(&editor, |this, _, event: &EditorEvent, cx| {
+            if matches!(event, EditorEvent::SelectionsChanged { .. }) {
+                this.remember(cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        let focus = editor.focus_handle(cx);
+        let id = editor.entity_id();
+        cx.on_focus_in(&focus, window, move |this, _, cx| {
+            // Asked again: closing a split moves editors to the other side.
+            let side = this.tabs.iter().find_map(|tab| {
+                tab.editors
+                    .iter()
+                    .position(|editor| editor.as_ref().map(Entity::entity_id) == Some(id))
+            });
+            if let Some(side) = side
+                && side < this.panes.len()
+                && this.pane != side
+            {
+                this.pane = side;
+                cx.notify();
+            }
+        })
+        .detach();
+        let place = tab.place.filter(|_| side == 0 || tab.editors[0].is_none());
+        editor.update(cx, |editor, cx| {
+            editor.set_top_padding(8. / 18., window, cx);
+            editor.set_custom_context_menu(|editor, _, window, cx| {
+                let focus = editor.focus_handle(cx);
+                Some(ui::ContextMenu::build(window, cx, |menu, _, _| {
+                    menu.context(focus)
+                        .action("Cut", Box::new(editing::Cut))
+                        .action("Copy", Box::new(editing::Copy))
+                        .action("Paste", Box::new(editing::Paste))
+                        .separator()
+                        .action("Select all", Box::new(editing::SelectAll))
+                        .action("Comment out", Box::new(editing::ToggleComments::default()))
+                        .action("Find", Box::new(search::buffer_search::Deploy::find()))
+                        .action("Go to line", Box::new(GoToLine))
+                        .separator()
+                        .action("Execute", Box::new(Execute))
+                }))
+            });
+            if let Some(((row, column), scroll)) = place {
+                let snapshot = editor.buffer().read(cx).snapshot(cx);
+                let at = snapshot.clip_point(Point::new(row, column), Bias::Left);
+                editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+                    selections.select_ranges([at..at])
+                });
+                editor.set_scroll_position(gpui::point(0., scroll), window, cx);
+            }
+        });
+        editor
     }
 
-    fn close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.get(index) else {
+    fn go_to(&mut self, id: EntityId, at: Point, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(id, window, cx);
+        if let Some(editor) = self.editor().cloned() {
+            editor.update(cx, |editor, cx| {
+                editor.go_to_singleton_buffer_point(at, window, cx)
+            });
+        }
+    }
+
+    fn step(&mut self, by: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = self.panes.get(self.pane) else {
             return;
         };
-        let buffer = tab.buffer.clone();
-        if !buffer.read(cx).is_dirty() {
-            self.remove_tab(&buffer, window, cx);
+        if let Some(index) = self.tabs.iter().position(|tab| tab.id() == pane.tab) {
+            let next = self.tabs[(index + by) % self.tabs.len()].id();
+            self.show(next, window, cx);
+        }
+    }
+
+    fn move_tab(&mut self, id: EntityId, onto: EntityId, cx: &mut Context<Self>) {
+        let place = |id| self.tabs.iter().position(|tab| tab.id() == id);
+        if let (Some(from), Some(to)) = (place(id), place(onto)) {
+            let tab = self.tabs.remove(from);
+            self.tabs.insert(to, tab);
+            self.remember(cx);
+            cx.notify();
+        }
+    }
+
+    fn close(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tab(id) else { return };
+        if !tab.unsaved(cx) {
+            self.remove_tab(id, window, cx);
             return;
         }
         let answer = window.prompt(
             PromptLevel::Warning,
-            &format!("{} has changes that aren't saved.", tab.name()),
-            None,
-            &["Keep open", "Discard changes"],
+            &format!("Save {} before closing it?", tab.name(cx)),
+            Some("Its last changes aren't in a file yet."),
+            &["Save", "Don't save", "Cancel"],
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
-            if answer.await == Ok(1) {
-                this.update_in(cx, |this, window, cx| this.remove_tab(&buffer, window, cx))
-                    .ok();
-            }
+            let answer = answer.await;
+            this.update_in(cx, |this, window, cx| match answer {
+                Ok(0) => this.save(id, true, window, cx),
+                Ok(1) => this.remove_tab(id, window, cx),
+                _ => {}
+            })
+            .ok();
         })
         .detach();
     }
 
-    fn remove_tab(&mut self, buffer: &Entity<Buffer>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(index) = self.tabs.iter().position(|tab| &tab.buffer == buffer) else {
+    fn remove_tab(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.tabs.iter().position(|tab| tab.id() == id) else {
             return;
         };
+        if let Some(path) = self.tabs[index].path(cx) {
+            self.closed.retain(|closed| closed != &path);
+            self.closed.push(path);
+        }
         self.tabs.remove(index);
+        self.list_problems(cx);
         if self.tabs.is_empty() {
+            if self.panes.len() == 2 {
+                self.toggle_split(window, cx);
+            }
             self.new_tab(window, cx);
             return;
         }
-        let next = if index < self.active {
-            self.active - 1
-        } else {
-            self.active.min(self.tabs.len() - 1)
-        };
-        self.show(next, window, cx);
+        let next = self.tabs[index.min(self.tabs.len() - 1)].id();
+        for pane in &mut self.panes {
+            if pane.tab == id {
+                pane.tab = next;
+            }
+        }
+        self.make_editors(window, cx);
+        self.focus_editor(window, cx);
+        self.remember(cx);
+        cx.notify();
+    }
+
+    fn close_others(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let others: Vec<_> = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.id() != id && !tab.unsaved(cx))
+            .map(Tab::id)
+            .collect();
+        for other in others {
+            self.remove_tab(other, window, cx);
+        }
+        self.show(id, window, cx);
+    }
+
+    fn reopen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(path) = self.closed.pop() {
+            self.open(path, window, cx);
+        }
     }
 
     fn toggle_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.split = !self.split;
-        self.show(self.active, window, cx);
+        self.page = Page::Editor;
+        self.line_box = None;
+        if self.panes.len() == 2 {
+            // The pane with the cursor stays.
+            if self.pane == 1 {
+                for tab in &mut self.tabs {
+                    tab.editors.swap(0, 1);
+                }
+            }
+            let kept = self.panes.swap_remove(self.pane);
+            self.panes = vec![kept];
+            self.pane = 0;
+        } else if let Some(pane) = self.panes.first() {
+            self.add_pane(pane.tab, window, cx);
+            self.pane = 1;
+        }
+        self.make_editors(window, cx);
+        self.focus_editor(window, cx);
+        self.remember(cx);
+        cx.notify();
+    }
+
+    /// Moves to the other pane, making it if needed.
+    fn other_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panes.len() == 2 {
+            self.pane = 1 - self.pane;
+        } else {
+            self.toggle_split(window, cx);
+        }
+    }
+
+    fn tab_menu(
+        &mut self,
+        id: EntityId,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tab(id) else { return };
+        let path = tab.path(cx);
+        let me = cx.entity();
+        let close = window.handler_for(&me, move |this, window, cx| this.close(id, window, cx));
+        let others = window.handler_for(&me, move |this, window, cx| {
+            this.close_others(id, window, cx)
+        });
+        let aside = window.handler_for(&me, move |this, window, cx| {
+            this.other_pane(window, cx);
+            this.show(id, window, cx);
+        });
+        let many = self.tabs.len() > 1;
+        self.open_menu(event.position, window, cx, move |menu| {
+            menu.entry("Close", Some(Box::new(CloseTab)), close)
+                .when(many, |menu| {
+                    menu.entry("Close other saved tabs", None, others)
+                })
+                .separator()
+                .entry("Open to the side", None, aside)
+                .when_some(path, |menu, path| {
+                    let shown = path.clone();
+                    menu.separator()
+                        .entry("Copy path", None, move |_, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                path.to_string_lossy().into(),
+                            ))
+                        })
+                        .entry("Show in file manager", None, move |_, cx| {
+                            cx.reveal_path(&shown)
+                        })
+                })
+        });
+    }
+
+    // Problems
+
+    fn check(buffer: &Entity<Buffer>, cx: &mut Context<Self>) {
+        let snapshot = buffer.read(cx).snapshot();
+        let wanted = cx.global::<Prefs>().problems
+            && snapshot
+                .language()
+                .is_some_and(|language| language.name().as_ref() == "Luau");
+        let buffer = buffer.downgrade();
+        cx.spawn(async move |_, cx| {
+            let version = snapshot.version().clone();
+            let had = snapshot.has_diagnostics();
+            let found = cx
+                .background_spawn(async move { problems::check(&snapshot, wanted) })
+                .await;
+            if found.is_empty() && !had {
+                return;
+            }
+            cx.update(|cx| {
+                if let Some(buffer) = buffer.upgrade()
+                    && buffer.read(cx).version() == version
+                {
+                    problems::set(&buffer, found, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn list_problems(&mut self, cx: &mut Context<Self>) {
+        let found: Vec<Problem> = self
+            .tabs
+            .iter()
+            .flat_map(|tab| problems::list(&tab.buffer, tab.name(cx), cx))
+            .collect();
+        self.output
+            .update(cx, |output, cx| output.set_problems(found, cx));
+        cx.notify();
+    }
+
+    // Go to line
+
+    fn ask_line(&mut self, pane: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panes.len() <= pane {
+            return;
+        }
+        let field = text_field("Line, or line:column", 12., window, cx);
+        let events = cx.subscribe(&field, |this, _, event: &EditorEvent, cx| {
+            if matches!(event, EditorEvent::Blurred) {
+                this.line_box = None;
+                cx.notify();
+            }
+        });
+        let focus = field.focus_handle(cx);
+        window.focus(&focus, cx);
+        self.line_box = Some(LineBox {
+            pane,
+            field,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    fn finish_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(line_box) = self.line_box.take() else {
+            return;
+        };
+        self.pane = line_box.pane;
+        let typed = line_box.field.read(cx).text(cx);
+        let mut numbers = typed
+            .split([':', ','])
+            .map(|number| number.trim().parse::<u32>().ok());
+        if let (Some(Some(line)), Some(id)) = (numbers.next(), self.active().map(Tab::id)) {
+            let column = numbers.next().flatten().unwrap_or(1);
+            let at = Point::new(line.saturating_sub(1), column.saturating_sub(1));
+            self.go_to(id, at, window, cx);
+        } else {
+            self.focus_editor(window, cx);
+        }
+        cx.notify();
     }
 
     // The action bar
 
-    fn save(&mut self, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.get(self.active) else {
-            return;
-        };
-        let name = tab.name();
-        if tab.path.is_none() {
-            self.say(
-                "warn",
-                "New tabs can't be saved to a file yet. That comes with the file list.",
-                cx,
-            );
+    fn save_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.active().map(Tab::id) {
+            self.save(id, false, window, cx);
+        }
+    }
+
+    fn save(&mut self, id: EntityId, close: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tab(id) else { return };
+        let buffer = tab.buffer.clone();
+        if tab.path(cx).is_none() {
+            self.sidebar
+                .update(cx, |sidebar, cx| sidebar.save_as(buffer, close, window, cx));
             return;
         }
+        if !buffer.read(cx).has_conflict() {
+            self.write(buffer, close, window, cx);
+            return;
+        }
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("{} was changed by another program.", tab.name(cx)),
+            Some("Saving would replace those changes with the text in this tab."),
+            &["Save mine", "Load the file", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await;
+            this.update_in(cx, |this, window, cx| match answer {
+                Ok(0) => this.write(buffer, close, window, cx),
+                Ok(1) => {
+                    // Undo brings the unsaved text back.
+                    let loaded = this.project.update(cx, |project, cx| {
+                        project.reload_buffers([buffer].into_iter().collect(), true, cx)
+                    });
+                    loaded.detach_and_log_err(cx);
+                }
+                _ => {}
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn write(
+        &mut self,
+        buffer: Entity<Buffer>,
+        close: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = buffer.entity_id();
+        let save = self
+            .project
+            .update(cx, |project, cx| project.save_buffer(buffer, cx));
+        self.saving(id, save, close, window, cx);
+    }
+
+    fn save_as(
+        &mut self,
+        buffer: Entity<Buffer>,
+        path: PathBuf,
+        close: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = buffer.entity_id();
         let save = self.project.update(cx, |project, cx| {
-            project.save_buffer(tab.buffer.clone(), cx)
-        });
-        cx.spawn(async move |this, cx| {
-            if let Err(error) = save.await {
-                this.update(cx, |this, cx| {
-                    this.say("error", &format!("Can't save {name}: {error:#}"), cx)
-                })
-                .ok();
+            match project.project_path_for_absolute_path(&path, cx) {
+                Some(at) => project.save_buffer_as(buffer, at, cx),
+                None => Task::ready(Err(anyhow::anyhow!("it isn't in the scripts folder"))),
             }
+        });
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.opened(&path, cx));
+        self.saving(id, save, close, window, cx);
+        self.focus_editor(window, cx);
+    }
+
+    fn saving(
+        &mut self,
+        id: EntityId,
+        save: Task<anyhow::Result<()>>,
+        close: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            let saved = save.await;
+            this.update_in(cx, |this, window, cx| match saved {
+                Ok(()) if close => this.remove_tab(id, window, cx),
+                Ok(()) => cx.notify(),
+                Err(error) => {
+                    let name = this.tab(id).map(|tab| tab.name(cx)).unwrap_or_default();
+                    this.say("error", &format!("Can't save {name}: {error:#}"), cx)
+                }
+            })
+            .ok();
         })
         .detach();
     }
 
     fn copy(&mut self, cx: &mut Context<Self>) {
-        if let Some(tab) = self.tabs.get(self.active) {
+        if let Some(tab) = self.active() {
             cx.write_to_clipboard(ClipboardItem::new_string(tab.buffer.read(cx).text()));
         }
     }
@@ -332,13 +1200,11 @@ impl Shell {
             );
             return;
         }
-        let Some(tab) = self.tabs.get(self.active) else {
-            return;
-        };
-        let name = tab.name().to_string();
+        let Some(tab) = self.active() else { return };
+        let name = tab.name(cx).to_string();
         let buffer = tab.buffer.read(cx);
         // What's on disk, unless there are unsaved edits: another program may have just changed it.
-        let on_disk = tab.path.clone().filter(|_| !buffer.is_dirty());
+        let on_disk = tab.path(cx).filter(|_| !buffer.is_dirty());
         let text = buffer.text();
         cx.spawn(async move |this, cx| {
             let source = match on_disk {
@@ -392,7 +1258,7 @@ impl Shell {
 
     // Drawing
 
-    fn title_bar(&self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn title_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let window_button = |id: &'static str, icon_name: &str| {
             icon_button(id, icon_name, 34., 13., NORMAL)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -456,10 +1322,14 @@ impl Shell {
             .child(space(px(10.)))
             .child(tick(13.))
             .child(space(px(10.)))
-            .child(label("Test window", 12., NORMAL))
+            .child(label("Early version", 12., NORMAL))
             .child(div().flex_1())
-            .child(window_button("discord", "discord"))
-            .child(window_button("settings", "cog-outline"))
+            .child(window_button("discord", "discord").tooltip(Tooltip::text(NOT_YET)))
+            .child(
+                window_button("settings", "cog-outline")
+                    .tooltip(Tooltip::text("Settings"))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx))),
+            )
             .child(space(px(5.)))
             .child(div().w(px(1.)).h_full().bg(color(EDITOR)))
             .child(space(px(6.)))
@@ -478,16 +1348,19 @@ impl Shell {
                 )
                 .on_click(|_, window, _| window.zoom_window()),
             )
-            .child(window_button("close", "close").on_click(|_, window, _| window.remove_window()))
+            .child(
+                window_button("close", "close")
+                    .on_click(cx.listener(|this, _, window, cx| this.leave(window, cx))),
+            )
     }
 
-    fn page(
+    fn page_button(
         &self,
         id: &'static str,
         icon_name: &str,
         name: &'static str,
         active: bool,
-    ) -> impl IntoElement {
+    ) -> gpui::Stateful<gpui::Div> {
         let hex = if active { STRONG } else { NORMAL };
         div()
             .id(id)
@@ -508,7 +1381,7 @@ impl Shell {
 
     fn navigation(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tabs: Vec<_> = (0..self.tabs.len())
-            .map(|index| self.tab(index, cx))
+            .map(|index| self.tab_button(index, cx))
             .collect();
         div()
             .flex()
@@ -519,11 +1392,25 @@ impl Shell {
             .border_b_1()
             .border_color(color(BAR_LINE))
             .child(space(px(11.)))
-            .child(self.page("home", "home-outline", "Home", false))
+            .child(
+                self.page_button("home", "home-outline", "Home", false)
+                    .tooltip(Tooltip::text(NOT_YET)),
+            )
             .child(space(px(5.)))
-            .child(self.page("editor", "code-tags", "Editor", true))
+            .child(
+                self.page_button("editor", "code-tags", "Editor", self.page == Page::Editor)
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.page = Page::Editor;
+                        this.focus_editor(window, cx);
+                        cx.notify();
+                    })),
+            )
             .child(space(px(5.)))
-            .child(self.page("online", "earth", "Online", false))
+            .child(
+                self.page_button("online", "earth", "Online", false)
+                    .tooltip(Tooltip::text(NOT_YET)),
+            )
             .child(space(px(8.)))
             .child(div().flex_none().w(px(1.)).h_full().bg(color(BAR_LINE)))
             .child(space(px(6.)))
@@ -545,10 +1432,16 @@ impl Shell {
             )
     }
 
-    fn tab(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn tab_button(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let tab = &self.tabs[index];
-        let active = index == self.active;
-        let dirty = tab.buffer.read(cx).is_dirty();
+        let id = tab.id();
+        let name = tab.name(cx);
+        let on_editor = self.page == Page::Editor;
+        let active = on_editor && self.panes.get(self.pane).is_some_and(|pane| pane.tab == id);
+        // In the other pane.
+        let shown = on_editor && self.panes.iter().any(|pane| pane.tab == id);
+        let dirty = tab.unsaved(cx);
+        let gone = tab.file_gone(cx);
         let group = SharedString::from(format!("tab-{index}"));
         div()
             .id(("tab", index))
@@ -575,8 +1468,12 @@ impl Shell {
                         .bg(color(0xe18496)),
                 )
             })
-            .when(!active, |tab| tab.hover(|style| style.bg(color(HOVER))))
-            .child(label(tab.name(), 12., if active { STRONG } else { NORMAL }))
+            .when(shown && !active, |tab| tab.bg(color(RAISED)))
+            .when(!shown, |tab| tab.hover(|style| style.bg(color(HOVER))))
+            .child(
+                label(name.clone(), 12., if active { STRONG } else { NORMAL })
+                    .when(gone, |name| name.line_through()),
+            )
             .child(
                 div()
                     .id("close")
@@ -609,31 +1506,40 @@ impl Shell {
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.close(index, window, cx);
+                        this.close(id, window, cx);
                     })),
             )
-            .on_click(cx.listener(move |this, _, window, cx| this.show(index, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.show(id, window, cx)))
             .on_mouse_down(
                 MouseButton::Middle,
-                cx.listener(move |this, _, window, cx| this.close(index, window, cx)),
+                cx.listener(move |this, _, window, cx| this.close(id, window, cx)),
             )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event, window, cx| this.tab_menu(id, event, window, cx)),
+            )
+            .on_drag(DraggedTab(id, name), |tab, _, _, cx| {
+                cx.new(|_| TabGhost(tab.1.clone()))
+            })
+            .drag_over::<DraggedTab>(|style, _, _, _| style.bg(color(BAR_LINE)))
+            .on_drop(cx.listener(move |this, tab: &DraggedTab, _, cx| this.move_tab(tab.0, id, cx)))
             .into_any_element()
     }
 
-    fn pane(&self, tab: &Tab, editor: &Entity<Editor>, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut parts: Vec<SharedString> = match &tab.path {
-            Some(path) => {
-                let home = paths::home_dir();
-                let shown = match path.strip_prefix(home) {
-                    Ok(rest) => Path::new("~").join(rest),
-                    Err(_) => path.clone(),
-                };
-                shown
-                    .components()
-                    .map(|part| part.as_os_str().to_string_lossy().into_owned().into())
-                    .collect()
-            }
-            None => vec![tab.name()],
+    fn pane(
+        &self,
+        side: usize,
+        tab: &Tab,
+        editor: &Entity<Editor>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let path = tab.path(cx);
+        let mut parts: Vec<SharedString> = match &path {
+            Some(path) => short_path(path)
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned().into())
+                .collect(),
+            None => vec![tab.name(cx)],
         };
         let file = parts.pop();
         let crumbs = parts.into_iter().flat_map(|part| {
@@ -643,8 +1549,7 @@ impl Shell {
             ]
         });
         let buffer = tab.buffer.read(cx);
-        let language = match tab
-            .path
+        let language = match path
             .as_deref()
             .and_then(Path::extension)
             .and_then(|ext| ext.to_str())
@@ -664,12 +1569,11 @@ impl Shell {
             editor.selections.newest::<Point>(&snapshot).head()
         });
         let position = format!("Ln {}, Col {}", position.row + 1, position.column + 1);
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .h_full()
+        let problems = problems::list(&tab.buffer, "".into(), cx);
+        let errors = problems.iter().any(|problem| problem.error);
+        let search = &self.panes[side].search;
+        let frame = div().flex().flex_col().size_full().min_w_0();
+        search::buffer_search::register_search_actions(frame, search.clone())
             .child(
                 div()
                     .flex()
@@ -681,8 +1585,44 @@ impl Shell {
                     .overflow_hidden()
                     .bg(color(BAR))
                     .children(crumbs)
-                    .children(file.map(|file| label(file, 11., NORMAL))),
+                    .children(file.map(|file| label(file, 11., NORMAL)))
+                    .child(div().flex_1())
+                    .when(!problems.is_empty(), |bar| {
+                        let hex = if errors { ACCENT } else { WARNING };
+                        bar.child(
+                            div()
+                                .id(("problems", side))
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .h(px(20.))
+                                .mr(px(7.))
+                                .px(px(5.))
+                                .gap(px(4.))
+                                .rounded(px(4.))
+                                .cursor_pointer()
+                                .hover(|style| style.bg(color(BAR_LINE)))
+                                .child(icon("alert-outline", 12., hex))
+                                .child(label(problems.len().to_string(), 11., hex))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.output
+                                        .update(cx, |output, cx| output.show_problems(cx));
+                                })),
+                        )
+                    }),
             )
+            .when(!search.read(cx).is_dismissed(), |pane| {
+                pane.child(
+                    div()
+                        .flex_none()
+                        .px(px(8.))
+                        .py(px(5.))
+                        .bg(color(WHITE))
+                        .border_y_1()
+                        .border_color(color(BAR_LINE))
+                        .child(search.clone()),
+                )
+            })
             .child(
                 div()
                     .relative()
@@ -712,26 +1652,154 @@ impl Shell {
                     .child(tick(11.))
                     .child(label(ending, 10.5, QUIET))
                     .child(div().flex_1())
-                    .child(label(position, 10.5, QUIET)),
+                    .child(
+                        div()
+                            .id(("position", side))
+                            .relative()
+                            .px(px(4.))
+                            .mr(px(-4.))
+                            .rounded(px(3.))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(color(BAR_LINE)))
+                            .child(label(position, 10.5, QUIET))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.ask_line(side, window, cx)
+                            }))
+                            .children(
+                                self.line_box
+                                    .as_ref()
+                                    .filter(|line_box| line_box.pane == side)
+                                    .map(|line_box| self.line_popup(line_box, cx)),
+                            ),
+                    ),
             )
     }
 
+    fn line_popup(&self, line_box: &LineBox, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        deferred(
+            div()
+                .key_context("LineBox")
+                .occlude()
+                .on_action(
+                    cx.listener(|this, _: &::menu::Confirm, window, cx| {
+                        this.finish_line(window, cx)
+                    }),
+                )
+                .on_action(cx.listener(|this, _: &::menu::Cancel, window, cx| {
+                    this.line_box = None;
+                    this.focus_editor(window, cx);
+                    cx.notify();
+                }))
+                .absolute()
+                .bottom(px(20.))
+                .right_0()
+                .w(px(170.))
+                .px(px(9.))
+                .py(px(6.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(color(OUTLINE))
+                .bg(color(WHITE))
+                .shadow_md()
+                .child(line_box.field.clone()),
+        )
+    }
+
     fn panes(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut panes = div().flex().flex_1().min_h_0();
-        if let Some(tab) = self.tabs.get(self.active) {
-            for (index, editor) in tab
-                .editors
-                .iter()
-                .take(if self.split { 2 } else { 1 })
-                .enumerate()
-            {
-                if index > 0 {
-                    panes = panes.child(div().flex_none().w(px(1.)).h_full().bg(color(0xebe5ec)));
-                }
-                panes = panes.child(self.pane(tab, editor, cx));
+        let split = self.panes.len() == 2;
+        let mut row = div()
+            .relative()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<DraggedEdge>, _, cx| {
+                    if event.drag(cx).0 == Edge::Split {
+                        let x = event.event.position.x - event.bounds.left();
+                        this.split_share = (x / event.bounds.size.width).clamp(0.2, 0.8);
+                        this.remember(cx);
+                        cx.notify();
+                    }
+                }),
+            );
+        for (side, pane) in self.panes.iter().enumerate() {
+            let Some(tab) = self.tab(pane.tab) else {
+                continue;
+            };
+            let Some(editor) = &tab.editors[side] else {
+                continue;
+            };
+            if side == 1 {
+                row = row.child(
+                    div()
+                        .relative()
+                        .flex_none()
+                        .w(px(1.))
+                        .h_full()
+                        .bg(color(0xebe5ec))
+                        .child(self.edge(Edge::Split)),
+                );
             }
+            let share = match (split, side) {
+                (false, _) => 1.,
+                (true, 0) => self.split_share,
+                (true, _) => 1. - self.split_share,
+            };
+            let mut place = div()
+                .h_full()
+                .min_w_0()
+                .flex_shrink(1.)
+                .flex_basis(gpui::relative(share));
+            if !split {
+                place = place.flex_grow(1.);
+            }
+            row = row.child(place.child(self.pane(side, tab, editor, cx)));
         }
-        panes
+        row
+    }
+
+    /// The invisible strip that a line between two parts is dragged by.
+    fn edge(&self, edge: Edge) -> impl IntoElement + use<> {
+        let strip = div()
+            .id(match edge {
+                Edge::Sidebar => "edge-sidebar",
+                Edge::Output => "edge-output",
+                Edge::Split => "edge-split",
+            })
+            .absolute()
+            .occlude()
+            .on_drag(DraggedEdge(edge), |_, _, _, cx| cx.new(|_| Empty));
+        deferred(match edge {
+            Edge::Output => strip
+                .top(px(-3.))
+                .left_0()
+                .w_full()
+                .h(px(6.))
+                .cursor(CursorStyle::ResizeUpDown),
+            Edge::Sidebar => strip
+                .top_0()
+                .right(px(-3.))
+                .h_full()
+                .w(px(6.))
+                .cursor(CursorStyle::ResizeLeftRight),
+            Edge::Split => strip
+                .top_0()
+                .left(px(-3.))
+                .h_full()
+                .w(px(6.))
+                .cursor(CursorStyle::ResizeLeftRight),
+        })
+    }
+
+    fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page == Page::Settings {
+            self.page = Page::Editor;
+            self.focus_editor(window, cx);
+        } else {
+            self.page = Page::Settings;
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
     }
 
     fn client_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -879,7 +1947,7 @@ impl Shell {
             .border_color(color(LINE))
             .child(
                 flat("save", "content-save-outline", "Save")
-                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.save_active(window, cx))),
             )
             .child(space(px(6.)))
             .child(
@@ -894,9 +1962,9 @@ impl Shell {
             .child(space(px(7.)))
             .child(tick(16.))
             .child(space(px(7.)))
-            .child(flat("git", "puzzle", "Git"))
+            .child(flat("git", "puzzle", "Git").tooltip(Tooltip::text(NOT_YET)))
             .child(space(px(6.)))
-            .child(flat("showcase", "puzzle", "Showcase"))
+            .child(flat("showcase", "puzzle", "Showcase").tooltip(Tooltip::text(NOT_YET)))
             .child(space(px(13.)))
             .child(div().w(px(1.)).h_full().bg(color(LINE)))
             .child(space(px(9.)))
@@ -949,12 +2017,43 @@ impl Render for Shell {
             .font_family(UI_FONT)
             .bg(color(WHITE))
             .when(floating, |root| root.rounded(px(8.)))
-            .on_action(cx.listener(|this, _: &Save, _, cx| this.save(cx)))
+            .on_action(cx.listener(|this, _: &Save, window, cx| this.save_active(window, cx)))
             .on_action(cx.listener(|this, _: &Execute, _, cx| this.execute(cx)))
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenFile, window, cx| this.ask_open(window, cx)))
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                if let Some(id) = this.active().map(Tab::id) {
+                    this.close(id, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ReopenTab, window, cx| this.reopen(window, cx)))
+            .on_action(cx.listener(|this, _: &NextTab, window, cx| this.step(1, window, cx)))
+            .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
+                this.step(this.tabs.len().saturating_sub(1), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FindFile, window, cx| {
+                this.sidebar
+                    .update(cx, |sidebar, cx| sidebar.focus_search(window, cx))
+            }))
             .on_action(
-                cx.listener(|this, _: &CloseTab, window, cx| this.close(this.active, window, cx)),
+                cx.listener(|this, _: &GoToLine, window, cx| this.ask_line(this.pane, window, cx)),
             )
+            .on_action(
+                cx.listener(|this, _: &Settings, window, cx| this.toggle_settings(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &::menu::Cancel, window, cx| {
+                if this.page == Page::Settings {
+                    this.toggle_settings(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|_, _: &Bigger, _, cx| zoom(1, cx)))
+            .on_action(cx.listener(|_, _: &Smaller, _, cx| zoom(-1, cx)))
+            .on_action(cx.listener(|_, _: &NormalSize, _, cx| zoom(0, cx)))
+            .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
+                for file in files.paths() {
+                    this.open(file.clone(), window, cx);
+                }
+            }))
             .on_action(
                 cx.listener(|this, _: &ToggleSplit, window, cx| this.toggle_split(window, cx)),
             )
@@ -965,35 +2064,70 @@ impl Render for Shell {
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .child(
-                        div().relative().flex_none().w(px(233.)).h_full().child(
-                            self.sidebar
-                                .clone()
-                                .cached(StyleRefinement::default().absolute().size_full()),
-                        ),
+                    .on_drag_move(
+                        cx.listener(|this, event: &DragMoveEvent<DraggedEdge>, _, cx| {
+                            let at = event.event.position;
+                            match event.drag(cx).0 {
+                                Edge::Sidebar => {
+                                    let width: f32 = (at.x - event.bounds.left()).into();
+                                    this.sidebar_width = width.clamp(180., 480.);
+                                }
+                                Edge::Output => {
+                                    let height: f32 = (event.bounds.bottom() - at.y).into();
+                                    let whole: f32 = event.bounds.size.height.into();
+                                    this.output_height = height.clamp(34., whole - 150.);
+                                }
+                                Edge::Split => return,
+                            }
+                            this.remember(cx);
+                            cx.notify();
+                        }),
                     )
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
+                            .relative()
+                            .flex_none()
+                            .w(px(self.sidebar_width))
                             .h_full()
-                            .child(self.panes(cx))
                             .child(
-                                div()
-                                    .relative()
-                                    .flex_none()
-                                    .h(px(165.))
-                                    .border_t_1()
-                                    .border_color(color(0xecf0f4))
-                                    .child(
-                                        self.output.clone().cached(
+                                self.sidebar
+                                    .clone()
+                                    .cached(StyleRefinement::default().absolute().size_full()),
+                            )
+                            .child(self.edge(Edge::Sidebar)),
+                    )
+                    .when(self.page == Page::Settings, |body| {
+                        body.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .child(self.settings.clone()),
+                        )
+                    })
+                    .when(self.page == Page::Editor, |body| {
+                        body.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .child(self.panes(cx))
+                                .child(
+                                    div()
+                                        .relative()
+                                        .flex_none()
+                                        .h(px(self.output_height))
+                                        .border_t_1()
+                                        .border_color(color(0xecf0f4))
+                                        .child(self.output.clone().cached(
                                             StyleRefinement::default().absolute().size_full(),
-                                        ),
-                                    ),
-                            ),
-                    ),
+                                        ))
+                                        .child(self.edge(Edge::Output)),
+                                ),
+                        )
+                    }),
             )
             .child(self.action_bar(cx))
             .child(
@@ -1006,5 +2140,6 @@ impl Render for Shell {
                     .pr(px(10.))
                     .child(label("relapse-ide", 11., NORMAL)),
             )
+            .children(self.menu.as_ref().map(Menu::element))
     }
 }

@@ -17,6 +17,7 @@ pub struct Disclosure {
     tooltip: Option<Box<dyn Fn(&mut Window, &mut App) -> AnyView + 'static>>,
     on_toggle_expanded: Option<Arc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
     opened_icon: IconName,
+    icon_size: IconSize,
 }
 
 impl Disclosure {
@@ -28,6 +29,7 @@ impl Disclosure {
             disabled: false,
             on_toggle_expanded: None,
             opened_icon: IconName::ChevronDown,
+            icon_size: IconSize::Small,
             closed_icon: IconName::ChevronRight,
             shape: None,
             visible_on_hover: None,
@@ -55,6 +57,11 @@ impl Disclosure {
 
     pub fn closed_icon(mut self, icon: IconName) -> Self {
         self.closed_icon = icon;
+        self
+    }
+
+    pub fn icon_size(mut self, size: IconSize) -> Self {
+        self.icon_size = size;
         self
     }
 
@@ -99,7 +106,7 @@ impl RenderOnce for Disclosure {
             },
         )
         .icon_color(Color::Muted)
-        .icon_size(IconSize::Small)
+        .icon_size(self.icon_size)
         .aria_label(if self.is_open { "Collapse" } else { "Expand" })
         .aria_expanded(self.is_open)
         .disabled(self.disabled)

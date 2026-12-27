@@ -3,8 +3,23 @@
 A fast script editor for Relapse on Linux. The editing core is copied from
 [Zed](https://github.com/zed-industries/zed); scripts reach Relapse through its official SDK.
 
-**State: test window.** You can open, edit, save and run scripts. Search, new files, plugins,
-Problems, Home and Online are drawn but don't do anything yet.
+**State: early, but usable for editing.** Files, tabs, split view, find and replace, syntax errors
+and settings work, and scripts run in the game. Plugins, Home and Online are only drawn so far.
+
+Open tabs and unsaved text survive a restart and a crash. A file that another program changed is
+never replaced without asking.
+
+| Keys | |
+| --- | --- |
+| Ctrl+Enter, F5 | Execute |
+| Ctrl+P | Find a file |
+| Ctrl+F, Ctrl+H | Find, replace |
+| Ctrl+G | Go to a line |
+| Ctrl+\ | Split view |
+| Ctrl+T, Ctrl+W, Ctrl+Shift+T | New tab, close, reopen |
+| Ctrl+, | Settings |
+
+The rest is as in Zed.
 
 ## Build
 
@@ -23,7 +38,7 @@ The first build compiles over 800 crates and needs several GB of disk space. Lat
 rebuild what changed. On a small machine, `cargo build --release -j3` keeps it usable meanwhile.
 
 The app needs a graphics card with Vulkan. It lists the scripts in `~/.config/relapse/scripts`
-(`RELAPSE_IDE_SCRIPTS` for another folder).
+(Settings can pick another folder).
 
 ## Layout
 
@@ -43,6 +58,7 @@ GPL-3.0-or-later (`LICENSE-GPL`). Included work by others:
 
 - Zed: GPL-3.0-or-later, some crates Apache-2.0 (`LICENSE-APACHE`)
 - Luau rules from 4teapo/zed-luau and the grammar 4teapo/tree-sitter-luau: MIT
+- Luau's own parser (`crates/luau-syntax`): MIT
 - Relapse Sans, made from Selawik by Microsoft, and Relapse Mono, made from Inconsolata (`dev/font`): OFL 1.1
 - Material Design Icons by Pictogrammers: Apache-2.0. Discord mark from Simple Icons: CC0
 - `helper/luau/session.luau` from RelapseGtk: GPL-3.0

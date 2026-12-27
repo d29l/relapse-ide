@@ -5144,6 +5144,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "luau-syntax"
+version = "0.1.0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "lyon_geom"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8045,13 +8052,17 @@ dependencies = [
  "http_client",
  "language",
  "log",
+ "lsp",
+ "luau-syntax",
  "managed_resources",
+ "menu",
  "multi_buffer",
  "path",
  "paths",
  "project",
  "release_channel",
  "rust-embed",
+ "search",
  "semver",
  "serde",
  "serde_json",
@@ -8062,6 +8073,8 @@ dependencies = [
  "tree-sitter-luau",
  "ui",
  "workspace",
+ "worktree",
+ "zed_actions",
  "zlog",
 ]
 
@@ -8510,6 +8523,29 @@ name = "seahash"
 version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b"
+
+[[package]]
+name = "search"
+version = "0.1.0"
+dependencies = [
+ "any_vec",
+ "anyhow",
+ "bitflags 2.13.2",
+ "collections",
+ "editor",
+ "futures",
+ "gpui",
+ "language",
+ "menu",
+ "project",
+ "regex",
+ "settings",
+ "theme_settings",
+ "ui",
+ "util",
+ "workspace",
+ "zed_actions",
+]
 
 [[package]]
 name = "security-framework"

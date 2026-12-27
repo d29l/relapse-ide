@@ -10,8 +10,8 @@ use crate::{Editor, HighlightKey};
 use collections::{HashMap, HashSet};
 use gpui::{AppContext as _, Context, HighlightStyle, Hsla};
 use language::{BufferRow, BufferSnapshot, language_settings::LanguageSettings};
-use multi_buffer::{Anchor, BufferOffset, ExcerptRange, MultiBufferSnapshot};
-use text::OffsetRangeExt as _;
+use multi_buffer::{Anchor, BufferOffset, ExcerptRange, MultiBufferSnapshot, ToPoint as _};
+use text::{OffsetRangeExt as _, Point};
 use theme::{Appearance, Oklab, Oklch, hsla_to_oklab, hsla_to_oklch, oklch_to_hsla};
 use ui::utils::apca_contrast;
 
@@ -32,7 +32,7 @@ impl Editor {
         let multi_buffer_snapshot = self.buffer().read(cx).snapshot(cx);
 
         let visible_excerpts = self.visible_buffer_ranges(cx);
-        let excerpt_data: Vec<(
+        let mut excerpt_data: Vec<(
             BufferSnapshot,
             Range<BufferOffset>,
             ExcerptRange<text::Anchor>,
@@ -50,6 +50,21 @@ impl Editor {
                     && LanguageSettings::for_buffer(buffer, cx).colorize_brackets
             })
             .collect();
+        // The pinned lines are above what's visible.
+        if multi_buffer_snapshot.as_singleton().is_some()
+            && let Some((buffer_snapshot, _, excerpt_range)) = excerpt_data.first().cloned()
+        {
+            for header in self.sticky_headers.iter().flatten() {
+                let row = header.range.start.to_point(&multi_buffer_snapshot).row;
+                let start = buffer_snapshot.point_to_offset(Point::new(row, 0));
+                let end = start + buffer_snapshot.line_len(row) as usize;
+                excerpt_data.push((
+                    buffer_snapshot.clone(),
+                    BufferOffset(start)..BufferOffset(end),
+                    excerpt_range.clone(),
+                ));
+            }
+        }
 
         if !invalidate && (accents.is_empty() || excerpt_data.is_empty()) {
             return;

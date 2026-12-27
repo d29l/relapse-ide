@@ -2,7 +2,8 @@
 """Types and scrolls in the hidden test session (never the real one).
 
   drive.py <fifo in> <fifo out>   one JSON list of steps per line in, "ok" out after each
-                       steps: key:ctrl+enter  type:text  click:x,y  move:x,y
+                       steps: key:ctrl+enter  type:text  click:x,y  rclick:x,y  mclick:x,y
+                       drag:x,y>x,y  move:x,y
                        scroll:pixels[xTimes[@ms]]  wait:ms
 
 A small Wayland client for zwp_virtual_keyboard_v1 and zwlr_virtual_pointer_v1.
@@ -102,6 +103,12 @@ def move(where):
     send(pointer, 4)
 
 
+def button(kind, state):
+    code = {"click": 0x110, "rclick": 0x111, "mclick": 0x112}[kind]
+    send(pointer, 2, struct.pack("<III", clock(), code, state))
+    send(pointer, 4)
+
+
 def do(steps):
     for step in steps:
         kind, _, value = step.partition(":")
@@ -117,11 +124,19 @@ def do(steps):
                 time.sleep(0.03)
         elif kind == "move":
             move(value)
-        elif kind == "click":
+        elif kind in ("click", "rclick", "mclick"):
             move(value)
             for state in (1, 0):
-                send(pointer, 2, struct.pack("<III", clock(), 0x110, state))
-                send(pointer, 4)
+                button(kind, state)
+        elif kind == "drag":
+            start, end = ([int(n) for n in where.split(",")] for where in value.split(">"))
+            move(value.split(">")[0])
+            button("click", 1)
+            for part in range(1, 11):
+                move(",".join(str(a + (b - a) * part // 10) for a, b in zip(start, end)))
+                roundtrip()
+                time.sleep(0.02)
+            button("click", 0)
         elif kind == "scroll":
             value, _, gap = value.partition("@")
             amount, _, times = value.partition("x")

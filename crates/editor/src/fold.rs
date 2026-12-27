@@ -62,6 +62,7 @@ impl EditorSnapshot {
         if folded || is_foldable {
             Some(
                 Disclosure::new(("gutter_crease", buffer_row.0), !folded)
+                    .icon_size(IconSize::Custom(gpui::rems(gpui::px(19.) / window.rem_size())))
                     .toggle_state(folded)
                     .on_click(window.listener_for(&editor, move |this, _e, window, cx| {
                         if folded {

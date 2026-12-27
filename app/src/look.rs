@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Colours and small parts, measured from reference/main.png.
 
+use std::path::{Path, PathBuf};
+
+use editor::Editor;
 use gpui::{
-    Div, ElementId, FontWeight, Hsla, IntoElement, ParentElement as _, Pixels, SharedString,
-    Stateful, Styled as _, Svg, div, prelude::*, px, rgb, svg,
+    AppContext as _, Context, Div, ElementId, Entity, FontWeight, Hsla, IntoElement,
+    ParentElement as _, Pixels, SharedString, Stateful, Styled as _, Svg, TextStyleRefinement,
+    Window, div, prelude::*, px, relative, rgb, svg,
 };
 
 pub const UI_FONT: &str = "Relapse Sans";
@@ -101,4 +105,36 @@ pub fn icon_button(
 
 pub fn space(width: impl Into<Pixels>) -> impl IntoElement {
     div().flex_none().w(width.into())
+}
+
+/// A one-line text box without a frame of its own.
+pub fn text_field<T>(
+    placeholder: &str,
+    size: f32,
+    window: &mut Window,
+    cx: &mut Context<T>,
+) -> Entity<Editor> {
+    cx.new(|cx| {
+        let mut editor = Editor::single_line(window, cx);
+        editor.set_placeholder_text(placeholder, window, cx);
+        editor.set_text_style_refinement(TextStyleRefinement {
+            font_family: Some(UI_FONT.into()),
+            font_size: Some(px(size).into()),
+            line_height: Some(relative(1.4)),
+            color: Some(color(STRONG)),
+            ..Default::default()
+        });
+        editor
+    })
+}
+
+/// Said by parts of the window that only have their look so far.
+pub const NOT_YET: &str = "Not built yet";
+
+/// With `~` for the home folder.
+pub fn short_path(path: &Path) -> PathBuf {
+    match path.strip_prefix(paths::home_dir()) {
+        Ok(rest) => Path::new("~").join(rest),
+        Err(_) => path.to_path_buf(),
+    }
 }

@@ -132,12 +132,12 @@ impl Editor {
         let mut scroll_position = self.scroll_manager.scroll_position(&display_map, cx);
         let original_y = scroll_position.y;
         if let Some(last_bounds) = self.expect_bounds_change.take()
-            && scroll_position.y != 0.
+            && scroll_position.y > 0.
         {
             scroll_position.y +=
                 ScrollOffset::from((bounds.top() - last_bounds.top()) / line_height);
             if scroll_position.y < 0. {
-                scroll_position.y = 0.;
+                scroll_position.y = -self.scroll_manager.top_padding;
             }
         }
         if scroll_position.y > max_scroll_top {

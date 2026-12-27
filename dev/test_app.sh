@@ -27,11 +27,11 @@ drive key:f5 wait:900
 grep "ran Default etherion.lua" "$out/mock.log" | tail -1 | grep -q "$(want)" || fail "an outside change was not run"
 echo "ok   outside change is run"
 
-# Clients without an account are in the list too. Pick the one that isn't in a game.
+# Clients without an account are in the list too. Only the one that isn't in a game is on.
 drive click:1430,1030 wait:400; shot picker
 before=$(grep -c '^ran' "$out/mock.log")
-drive click:1256,887 wait:300 key:f5 wait:700; shot not_yet
-[ "$(grep -c '^ran' "$out/mock.log")" = "$before" ] || fail "a script went out with a client picked that isn't in a game"
-echo "ok   nothing is sent while the picked one isn't in a game"
+drive click:1256,887 wait:100 click:1256,921 wait:200 key:escape wait:200 key:f5 wait:700; shot not_yet
+[ "$(grep -c '^ran' "$out/mock.log")" = "$before" ] || fail "a script went out with only a client on that isn't in a game"
+echo "ok   nothing is sent while the only one that is on isn't in a game"
 echo "files written outside its own folders:"
 find "$home" -newer "$out/sway.log" -type f | sed "s|$home|~|" | grep -v "relapse-ide\|^~/link.lua\|scripts/etherion.lua\|mesa_shader\|radv" || echo "  none"

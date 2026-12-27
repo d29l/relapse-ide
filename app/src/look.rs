@@ -16,7 +16,7 @@ use gpui::{
 pub const UI_FONT: &str = "Open Sans";
 
 /// A colour of the window, in the light and in the dark look.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Paint {
     light: u32,
     dark: u32,
@@ -123,6 +123,21 @@ pub fn flat(id: impl Into<ElementId>, icon_name: &str, text: &'static str) -> St
         .hover(|style| style.bg(color(HOVER)))
         .child(icon(icon_name, 14., NORMAL))
         .child(label(text, 11., NORMAL))
+}
+
+/// An on/off switch, drawn around a knob of this size.
+pub fn switch(on: bool, knob: f32) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .w(px(knob * 2. + 4.))
+        .h(px(knob + 4.))
+        .p(px(2.))
+        .rounded_full()
+        .bg(color(if on { ACCENT } else { HANDLE }))
+        .when(on, |track| track.justify_end())
+        .child(div().size(px(knob)).rounded_full().bg(color(KNOB)))
 }
 
 /// A square button with only an icon.

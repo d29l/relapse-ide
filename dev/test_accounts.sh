@@ -21,22 +21,32 @@ drive click:$act,$main wait:300 click:$act,$other
 until_ 5 "two more" eval 'runs Main && runs Other'
 sleep 1.5; shot running
 
-drive click:$name,$main wait:300 key:f5 wait:700; shot picked
-[ "$(all_scripts)" = "0 1 0" ] || fail "picked Main, but scripts went to: $(all_scripts)"
-ok "a click on a running account sends scripts there, and only there"
+drive key:escape wait:200 key:f5 wait:700
+[ "$(all_scripts)" = "1 0 0" ] || fail "without a choice, scripts went to: $(all_scripts)"
+ok "without a choice, scripts go to the first one in a game"
 main=825 other=859 broken=893
-drive click:$open wait:400; shot reopened; drive click:$name,$broken wait:300 key:escape wait:200 key:f5 wait:700
-[ "$(all_scripts)" = "0 2 0" ] || fail "a stopped account was picked: $(all_scripts)"
-ok "one that doesn't run can't be picked"
-drive click:$open wait:400 click:$act,$main; until_ 9 "the picked one stops" gone Main
-sleep 1; drive key:escape wait:200 key:f5 wait:700; shot away
-[ "$(all_scripts)" = "0 2 0" ] || fail "scripts went to another account: $(all_scripts)"
-ok "then scripts go nowhere"
+# The panel stays open between the clicks.
+drive click:$open wait:400 click:$name,$alt wait:100 click:$name,$main wait:100 click:$name,$broken wait:200; shot switched
+drive key:escape wait:200 key:f5 wait:700
+[ "$(all_scripts)" = "1 1 0" ] || fail "only Main and a stopped one are on, but: $(all_scripts)"
+ok "only the switched-on ones get scripts, and a stopped one can be on"
+drive click:$open wait:400 click:$name,$other wait:200 key:escape wait:200 key:f5 wait:700; shot several
+[ "$(all_scripts)" = "1 2 1" ] || fail "Main and Other are on, but: $(all_scripts)"
+ok "several at once"
+drive click:$open wait:400 click:$act,$main; until_ 9 "one of them stops" gone Main
+sleep 1; drive key:escape wait:200 key:f5 wait:700
+[ "$(all_scripts)" = "1 2 2" ] || fail "Other is still on, but: $(all_scripts)"
+# What runs comes first: Alt, Other, Broken, Main.
+drive click:$open wait:400 click:$name,825 wait:200 key:escape wait:200 key:f5 wait:700; shot away
+[ "$(all_scripts)" = "1 2 2" ] || fail "nothing that runs is on, but: $(all_scripts)"
+ok "the others go on, and with none left scripts go nowhere"
 drive click:$open wait:400 click:$act,893; until_ 5 "it runs again" runs Main
 sleep 1.5; drive key:escape wait:200 key:f5 wait:700
-[ "$(all_scripts)" = "0 3 0" ] || fail "it isn't the target again: $(all_scripts)"
-ok "and it gets them again"
-drive click:$open wait:400
+[ "$(all_scripts)" = "1 3 2" ] || fail "it isn't on any more: $(all_scripts)"
+stop; start; sleep 2; drive key:f5 wait:700
+[ "$(all_scripts)" = "1 4 2" ] || fail "after a restart: $(all_scripts)"
+ok "it is still on, also after a restart"
+drive click:$open wait:400; shot reopened
 
 menu $alt 12
 until_ 9 "the server of a running account" grep -qx "job=0da8e4ed-0000-4000-8000-000000000001" "$target"

@@ -186,7 +186,7 @@ static COMMANDS: &[Command] = &[
     Command {
         icon: "account-multiple-outline",
         title: "Accounts",
-        detail: "Pick where scripts run, launch, stop and join games",
+        detail: "Choose where scripts run, launch, stop and join games",
         run: |shell, window, cx| shell.open_accounts(window, cx),
     },
     Command {
@@ -401,13 +401,14 @@ impl Shell {
                 .into(),
         );
         let link = Rc::new(link);
-        let accounts = cx.new(|cx| Accounts::new(link.clone(), window, cx));
+        let accounts = cx.new(|cx| Accounts::new(link.clone(), state.run_on.clone(), window, cx));
         cx.observe(&accounts, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(
             &accounts,
             window,
             |this, accounts, event, window, cx| match event {
                 AccountsEvent::Say(level, text) => this.say(level, text, cx),
+                AccountsEvent::Switched => this.remember(cx),
                 AccountsEvent::Closed => {
                     let focus = accounts.focus_handle(cx);
                     if focus.contains_focused(window, cx) || window.focused(cx).is_none() {
@@ -635,6 +636,7 @@ impl Shell {
             sidebar: self.sidebar_width,
             output: self.output_height,
             split: self.split_share,
+            run_on: self.accounts.read(cx).run_on(),
             ..Default::default()
         };
         self.sidebar.read(cx).remember(&mut state);
@@ -1626,20 +1628,11 @@ impl Shell {
     }
 
     fn execute(&mut self, cx: &mut Context<Self>) {
-        let accounts = self.accounts.read(cx);
-        let Some(client) = accounts.target().cloned() else {
-            self.say("warn", &accounts.no_target(), cx);
-            return;
-        };
-        if !client.ready {
-            self.say(
-                "warn",
-                &format!(
-                    "{} is running, but Relapse isn't in its game yet.",
-                    client.profile
-                ),
-                cx,
-            );
+        let (clients, missed) = self.accounts.read(cx).targets();
+        if let Some(missed) = missed {
+            self.say("warn", &missed, cx);
+        }
+        if clients.is_empty() {
             return;
         }
         let Some(tab) = self.active() else { return };
@@ -1653,10 +1646,8 @@ impl Shell {
                 Some(path) => smol::fs::read_to_string(path).await.unwrap_or(text),
                 None => text,
             };
-            this.update(cx, |this, _| {
-                this.link.execute(&[client.id], &name, &source)
-            })
-            .ok();
+            this.update(cx, |this, _| this.link.execute(&clients, &name, &source))
+                .ok();
         })
         .detach();
     }
@@ -2239,10 +2230,7 @@ impl Shell {
     fn accounts_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let accounts = self.accounts.read(cx);
         let open = accounts.is_open();
-        let (name, dot, state) =
-            accounts
-                .shown()
-                .unwrap_or(("No account running".into(), HANDLE, ""));
+        let (name, dot, state) = accounts.shown();
         div()
             .id("accounts")
             .flex()

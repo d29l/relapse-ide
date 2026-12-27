@@ -6,8 +6,9 @@ A fast script editor for Relapse on Linux. The editing core is copied from
 **State: early, but usable for editing.** Files, tabs, split view, find and replace, syntax errors
 and settings work, scripts run in the game, and accounts can be managed.
 
-**The account next to Execute** is where scripts go. Its list picks another one, starts and stops
-Relapse accounts, one by one or all together, and sends them into the same game or the same server.
+**The button next to Execute** shows where scripts go. Its list has a switch for every Relapse
+account: Execute runs the script on all that are on. It also starts and stops accounts, one by one
+or all together, and sends them into the same game or the same server.
 New ones sign in on Roblox's own screen; the editor never asks for a login or keeps one.
 
 Open tabs and unsaved text survive a restart and a crash. A file that another program changed is

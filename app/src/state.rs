@@ -14,6 +14,8 @@ pub struct State {
     pub recents: Vec<PathBuf>,
     pub favourites: Vec<PathBuf>,
     pub open_folders: Vec<PathBuf>,
+    /// The accounts scripts run on. None until one is switched on or off.
+    pub run_on: Option<Vec<String>>,
     pub window: (f32, f32),
     pub maximized: bool,
     pub sidebar: f32,
@@ -42,6 +44,7 @@ impl Default for State {
             recents: Vec::new(),
             favourites: Vec::new(),
             open_folders: Vec::new(),
+            run_on: None,
             window: (1560., 1051.),
             maximized: false,
             sidebar: 233.,

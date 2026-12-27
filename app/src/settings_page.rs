@@ -42,19 +42,7 @@ impl SettingsPage {
         row(name, hint)
             .id(id)
             .cursor_pointer()
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .w(px(32.))
-                    .h(px(18.))
-                    .p(px(2.))
-                    .rounded_full()
-                    .bg(color(if on { ACCENT } else { HANDLE }))
-                    .when(on, |knob| knob.justify_end())
-                    .child(div().size(px(14.)).rounded_full().bg(color(KNOB))),
-            )
+            .child(switch(on, 14.))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.change(cx, |prefs| {
                     let value = value(prefs);

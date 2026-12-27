@@ -153,11 +153,12 @@ pub fn set_warnings(buffer: &Entity<Buffer>, found: &[lsp::Diagnostic], cx: &mut
 }
 
 fn unknown_global(found: &lsp::Diagnostic) -> Option<&str> {
-    let name = found
-        .message
-        .as_str()
-        .strip_prefix("TypeError: Unknown global '")?;
-    name.split('\'').next()
+    // A lint says it in scripts with `--!nocheck`, the type checker in all others.
+    let (kind, text) = found.message.as_str().split_once(": ")?;
+    if !matches!(kind, "TypeError" | "UnknownGlobal") {
+        return None;
+    }
+    text.strip_prefix("Unknown global '")?.split('\'').next()
 }
 
 /// Those that end the script when it gets there: every use calls or indexes them. One that is
@@ -218,4 +219,27 @@ pub fn list(buffer: &Entity<Buffer>, file: SharedString, cx: &App) -> Vec<Proble
             text: entry.diagnostic.message.as_ref().to_string().into(),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_globals_with_and_without_nocheck() {
+        let name = |message: &str| {
+            let found = lsp::Diagnostic {
+                message: message.to_owned().into(),
+                ..Default::default()
+            };
+            unknown_global(&found).map(str::to_owned)
+        };
+        let rest = "Unknown global 'syn'; consider assigning to it first";
+        assert_eq!(name(&format!("TypeError: {rest}")).as_deref(), Some("syn"));
+        assert_eq!(
+            name(&format!("UnknownGlobal: {rest}")).as_deref(),
+            Some("syn")
+        );
+        assert_eq!(name("LocalUnused: Variable 'a' is never used"), None);
+    }
 }

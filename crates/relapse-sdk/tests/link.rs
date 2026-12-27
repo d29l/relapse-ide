@@ -205,6 +205,21 @@ fn becomes_ready() {
 }
 
 #[test]
+fn lookups() {
+    let setup = Setup::new(&["Default", "Never:never"]);
+    setup.clients(&[("Default", true), ("Never", false)]);
+    let lookups = setup.link.lookups();
+    let look = |profile: &str, path| smol::block_on(lookups.look(&setup.id(profile), path));
+    let answer = look("Default", serde_json::json!([{ "n": "workspace" }])).unwrap();
+    assert_eq!(answer["class"], "Workspace");
+    assert_eq!(answer["children"][1]["n"], "My Car");
+    let answer = look("Default", serde_json::json!([{ "n": "nothing" }])).unwrap();
+    assert_eq!(answer["ok"], false);
+    let error = look("Never", serde_json::json!([{ "n": "game" }])).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Disconnected);
+}
+
+#[test]
 fn lost_output_script_and_a_closed_client() {
     let mut test = Setup::new(&["Default", "--lose", "1"]);
     test.mock_says(|line| line.starts_with("lost"));

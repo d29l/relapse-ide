@@ -30,7 +30,9 @@ use crate::{
     home::home,
     jump,
     look::*,
+    luau_lsp::{LuauLsp, Said},
     menu::{HasMenu, Menu},
+    outline::{self, Function, Outline, OutlineEvent},
     output::{self, GoTo, Output, Shown},
     palette::{Choice, Command, Palette, PaletteEvent},
     prefs::{self, Prefs},
@@ -38,6 +40,7 @@ use crate::{
     settings_page::{SettingsEvent, SettingsPage, swap_look, zoom},
     sidebar::{Sidebar, SidebarEvent, file_name},
     state::{SavedTab, State},
+    suggest,
 };
 
 actions!(
@@ -54,6 +57,7 @@ actions!(
         ToggleSplit,
         FindFile,
         GoToLine,
+        GoToFunction,
         Settings,
         Bigger,
         Smaller,
@@ -144,6 +148,12 @@ static COMMANDS: &[Command] = &[
         run: |shell, window, cx| shell.ask_line(shell.pane, window, cx),
     },
     Command {
+        icon: "function-variant",
+        title: "Go to function",
+        detail: "List the functions of the focused script",
+        run: |shell, window, cx| shell.open_outline(shell.pane, window, cx),
+    },
+    Command {
         icon: "comment-outline",
         title: "Toggle comment",
         detail: "Comment the selected lines out, or back in",
@@ -226,6 +236,13 @@ struct Jump {
     _events: [Subscription; 2],
 }
 
+fn cursor(editor: &Entity<Editor>, cx: &mut App) -> Point {
+    editor.update(cx, |editor, cx| {
+        let snapshot = editor.display_snapshot(cx);
+        editor.selections.newest::<Point>(&snapshot).head()
+    })
+}
+
 /// The output with only its two titles showing.
 const CLOSED_OUTPUT: f32 = 34.;
 
@@ -237,6 +254,7 @@ struct Tab {
     editors: [Option<Entity<Editor>>; 2],
     /// Where the cursor and the scrolling were before the restart.
     place: Option<((u32, u32), f64)>,
+    functions: Rc<[Function]>,
     _events: Subscription,
 }
 
@@ -321,6 +339,13 @@ struct LineBox {
     _events: Subscription,
 }
 
+/// The open list of functions.
+struct OpenOutline {
+    pane: usize,
+    list: Entity<Outline>,
+    _events: Subscription,
+}
+
 pub struct Shell {
     project: Entity<Project>,
     tabs: Vec<Tab>,
@@ -334,6 +359,10 @@ pub struct Shell {
     output: Entity<Output>,
     settings: Entity<SettingsPage>,
     line_box: Option<LineBox>,
+    outline: Option<OpenOutline>,
+    /// Whether the list of functions was open when its button was pressed.
+    outline_was_open: bool,
+    lsp: Entity<LuauLsp>,
     menu: Option<Menu>,
     sidebar_width: f32,
     output_height: f32,
@@ -373,7 +402,7 @@ impl Shell {
         let scripts = prefs::scripts_folder(cx);
         let sidebar = cx.new(|cx| Sidebar::new(project.clone(), scripts, &state, window, cx));
         cx.subscribe_in(&sidebar, window, Self::on_sidebar).detach();
-        let output = cx.new(Output::new);
+        let output = cx.new(|cx| Output::new(window, cx));
         cx.subscribe_in(&output, window, |this, _, GoTo(buffer, at), window, cx| {
             this.go_to(buffer.entity_id(), *at, window, cx)
         })
@@ -402,7 +431,19 @@ impl Shell {
         );
         let link = Rc::new(link);
         let accounts = cx.new(|cx| Accounts::new(link.clone(), state.run_on.clone(), window, cx));
-        cx.observe(&accounts, |_, _, cx| cx.notify()).detach();
+        cx.observe(&accounts, |this, accounts, cx| {
+            // The first game that gets the scripts also tells what is in it.
+            let game = accounts.read(cx).targets().0.into_iter().next();
+            let game = game.map(|game| (this.link.lookups(), game));
+            this.lsp.update(cx, |lsp, _| lsp.set_game(game));
+            cx.notify()
+        })
+        .detach();
+        let lsp = cx.new(LuauLsp::new);
+        cx.subscribe(&lsp, |this, _, Said(level, text), cx| {
+            this.say(level, text, cx)
+        })
+        .detach();
         cx.subscribe_in(
             &accounts,
             window,
@@ -473,6 +514,9 @@ impl Shell {
             output,
             settings,
             line_box: None,
+            outline: None,
+            outline_was_open: false,
+            lsp,
             menu: None,
             sidebar_width: state.sidebar,
             output_height: state.output,
@@ -851,17 +895,22 @@ impl Shell {
                     this.remember(cx);
                     cx.notify();
                 }
-                BufferEvent::Reparsed | BufferEvent::LanguageChanged(_) => Self::check(&buffer, cx),
+                BufferEvent::Reparsed | BufferEvent::LanguageChanged(_) => {
+                    this.lsp.update(cx, |lsp, cx| lsp.changed(&buffer, cx));
+                    Self::check(&buffer, cx)
+                }
                 BufferEvent::DiagnosticsUpdated => this.list_problems(cx),
                 _ => {}
             },
         );
+        self.lsp.update(cx, |lsp, cx| lsp.changed(&buffer, cx));
         Self::check(&buffer, cx);
         self.tabs.push(Tab {
             buffer,
             number,
             editors: [None, None],
             place: None,
+            functions: Rc::new([]),
             _events: events,
         });
         self.remember(cx);
@@ -1051,6 +1100,7 @@ impl Shell {
         let place = tab.place.filter(|_| side == 0 || tab.editors[0].is_none());
         editor.update(cx, |editor, cx| {
             editor.set_top_padding(8. / 18., window, cx);
+            suggest::attach(&self.lsp, editor);
             editor.set_custom_context_menu(|editor, _, window, cx| {
                 let focus = editor.focus_handle(cx);
                 Some(ui::ContextMenu::build(window, cx, |menu, _, _| {
@@ -1256,6 +1306,7 @@ impl Shell {
 
     // Problems
 
+    /// Finds the syntax errors and the functions.
     fn check(buffer: &Entity<Buffer>, cx: &mut Context<Self>) {
         let snapshot = buffer.read(cx).snapshot();
         let wanted = cx.global::<Prefs>().problems
@@ -1263,22 +1314,34 @@ impl Shell {
                 .language()
                 .is_some_and(|language| language.name().as_ref() == "Luau");
         let buffer = buffer.downgrade();
-        cx.spawn(async move |_, cx| {
+        cx.spawn(async move |this, cx| {
             let version = snapshot.version().clone();
             let had = snapshot.has_diagnostics();
-            let found = cx
-                .background_spawn(async move { problems::check(&snapshot, wanted) })
+            let (found, functions) = cx
+                .background_spawn(async move {
+                    let found = problems::check(&snapshot, wanted);
+                    (found, outline::functions(&snapshot))
+                })
                 .await;
-            if found.is_empty() && !had {
-                return;
-            }
-            cx.update(|cx| {
-                if let Some(buffer) = buffer.upgrade()
-                    && buffer.read(cx).version() == version
+            this.update(cx, |this, cx| {
+                let Some(buffer) = buffer.upgrade() else {
+                    return;
+                };
+                if buffer.read(cx).version() != version {
+                    return;
+                }
+                let id = buffer.entity_id();
+                if let Some(tab) = this.tabs.iter_mut().find(|tab| tab.id() == id)
+                    && *tab.functions != *functions
                 {
+                    tab.functions = functions.into();
+                    cx.notify();
+                }
+                if !found.is_empty() || had {
                     problems::set(&buffer, found, cx);
                 }
-            });
+            })
+            .ok();
         })
         .detach();
     }
@@ -1333,6 +1396,42 @@ impl Shell {
         } else {
             self.focus_editor(window, cx);
         }
+        cx.notify();
+    }
+
+    // The list of functions
+
+    fn open_outline(&mut self, pane: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.panes.get(pane).map(|pane| pane.tab) else {
+            return;
+        };
+        self.pane = pane;
+        let Some((tab, editor)) = self.tab(id).zip(self.editor().cloned()) else {
+            return;
+        };
+        let functions = tab.functions.clone();
+        let row = cursor(&editor, cx).row;
+        let list = cx.new(|cx| Outline::new(functions, row, window, cx));
+        let events = cx.subscribe_in(&list, window, |this, list, event, window, cx| {
+            let had_cursor = list.focus_handle(cx).is_focused(window);
+            this.outline = None;
+            match event {
+                OutlineEvent::Chosen(at) => {
+                    if let Some(id) = this.active().map(Tab::id) {
+                        this.go_to(id, *at, window, cx);
+                    }
+                }
+                OutlineEvent::Closed if had_cursor => this.focus_editor(window, cx),
+                OutlineEvent::Closed => {}
+            }
+            cx.notify();
+        });
+        window.focus(&list.focus_handle(cx), cx);
+        self.outline = Some(OpenOutline {
+            pane,
+            list,
+            _events: events,
+        });
         cx.notify();
     }
 
@@ -1982,10 +2081,10 @@ impl Shell {
             LineEnding::Windows => "CRLF",
         };
         let encoding = buffer.encoding().name();
-        let position: Point = editor.update(cx, |editor, cx| {
-            let snapshot = editor.display_snapshot(cx);
-            editor.selections.newest::<Point>(&snapshot).head()
-        });
+        let position = cursor(editor, cx);
+        let function = outline::around(&tab.functions, position.row)
+            .map(|index| tab.functions[index].name.clone());
+        let has_functions = !tab.functions.is_empty();
         let position = format!("Ln {}, Col {}", position.row + 1, position.column + 1);
         let problems = problems::list(&tab.buffer, "".into(), cx);
         let errors = problems.iter().any(|problem| problem.error);
@@ -2002,8 +2101,22 @@ impl Shell {
                     .gap(px(5.))
                     .overflow_hidden()
                     .bg(color(BAR))
-                    .children(crumbs)
-                    .children(file.map(|file| label(file, 10.5, NORMAL)))
+                    // Without room the folders go first.
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_shrink(1000.)
+                            .min_w_0()
+                            .gap(px(5.))
+                            .overflow_hidden()
+                            .children(crumbs),
+                    )
+                    .children(file.map(|file| label(file, 10.5, NORMAL).flex_none()))
+                    .when(has_functions, |bar| {
+                        bar.child(icon("chevron-right", 13., QUIET))
+                            .child(self.outline_button(side, function, cx))
+                    })
                     .child(div().flex_1())
                     .when(!problems.is_empty(), |bar| {
                         let hex = if errors { ACCENT } else { WARNING };
@@ -2093,6 +2206,60 @@ impl Shell {
                             ),
                     ),
             )
+    }
+
+    /// The function the cursor is in. A click lists them all.
+    fn outline_button(
+        &self,
+        side: usize,
+        function: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let open = self
+            .outline
+            .as_ref()
+            .filter(|outline| outline.pane == side)
+            .map(|outline| outline.list.clone());
+        let paint = if function.is_some() { NORMAL } else { QUIET };
+        div()
+            .id(("outline", side))
+            .relative()
+            .min_w(px(40.))
+            .cursor_pointer()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(20.))
+                    .px(px(5.))
+                    .gap(px(4.))
+                    .rounded(px(4.))
+                    .hover(|style| style.bg(color(BAR_LINE)))
+                    .when(open.is_some(), |button| button.bg(color(BAR_LINE)))
+                    .child(icon("function-variant", 12., QUIET))
+                    .child(
+                        label(function.unwrap_or("Functions".into()), 10.5, paint)
+                            .min_w_0()
+                            .truncate(),
+                    )
+                    .child(icon("chevron-down", 12., QUIET)),
+            )
+            // The press takes the cursor away from the list, which closes it before the click.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, _| {
+                    this.outline_was_open = this
+                        .outline
+                        .as_ref()
+                        .is_some_and(|outline| outline.pane == side);
+                }),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if !this.outline_was_open {
+                    this.open_outline(side, window, cx);
+                }
+            }))
+            .children(open)
     }
 
     fn line_popup(&self, line_box: &LineBox, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -2370,6 +2537,9 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|this, _: &GoToLine, window, cx| this.ask_line(this.pane, window, cx)),
             )
+            .on_action(cx.listener(|this, _: &GoToFunction, window, cx| {
+                this.open_outline(this.pane, window, cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &Settings, window, cx| this.toggle_settings(window, cx)),
             )

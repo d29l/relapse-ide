@@ -292,9 +292,23 @@ impl Render for SettingsPage {
                     ))
                     .child(self.switch(
                         "problems",
-                        "Show syntax errors",
+                        "Show errors and warnings",
                         "Underlined in the code and listed under Problems.",
                         |prefs| &mut prefs.problems,
+                        cx,
+                    ))
+                    .child(self.switch(
+                        "suggestions",
+                        "Suggestions",
+                        "While you type, with help for Roblox and Relapse functions. Uses luau-lsp, a 5 MB download.",
+                        |prefs| &mut prefs.suggestions,
+                        cx,
+                    ))
+                    .child(self.switch(
+                        "from-game",
+                        "Suggest what is in the game",
+                        "Real object names while you type. Runs a small script in the game that only reads.",
+                        |prefs| &mut prefs.from_game,
                         cx,
                     ))
                     .child(title("FILES"))

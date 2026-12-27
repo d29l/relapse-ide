@@ -194,12 +194,14 @@ impl Editor {
         else {
             return;
         };
-        let Some(lsp_store) = self.project().map(|p| p.read(cx).lsp_store()) else {
+        // Relapse IDE: from the provider, instead of the project's language servers.
+        let Some(lsp_task) = self
+            .semantics_provider
+            .clone()
+            .and_then(|provider| provider.signature_help(&buffer, buffer_position, cx))
+        else {
             return;
         };
-        let lsp_task = lsp_store.update(cx, |lsp_store, cx| {
-            lsp_store.signature_help(&buffer, buffer_position, cx)
-        });
         let language = self.language_at(position, cx);
 
         let signature_help_delay_ms = if use_delay {
@@ -220,6 +222,14 @@ impl Editor {
 
                 editor
                     .update(cx, |editor, cx| {
+                        // Relapse IDE: the answer came too late, the cursor is elsewhere by now.
+                        let snapshot = editor.buffer.read(cx).snapshot(cx);
+                        let head = editor.selections.newest_anchor().head();
+                        if editor.has_visible_completions_menu()
+                            || head.to_offset(&snapshot) != position.to_offset(&snapshot)
+                        {
+                            return;
+                        }
                         let Some(mut signature_help) =
                             signature_help.unwrap_or_default().into_iter().next()
                         else {

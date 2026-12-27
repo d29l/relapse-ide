@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The panel under the editor: Problems and Output. Redraws apart from the code.
 
+use editor::{Editor, EditorEvent};
 use gpui::{
-    AnyElement, ClipboardItem, Context, Entity, EventEmitter, FollowMode, ListAlignment, ListState,
-    MouseButton, MouseDownEvent, SharedString, Window, div, list, prelude::*, px,
+    AnyElement, ClipboardItem, Context, Entity, EventEmitter, Focusable as _, FollowMode,
+    ListAlignment, ListState, MouseButton, MouseDownEvent, SharedString, Window, div, list,
+    prelude::*, px,
 };
 use language::{Buffer, Point};
 
@@ -17,7 +19,14 @@ const MOST_LINES: usize = 5000;
 
 struct Line {
     text: SharedString,
-    color: Paint,
+    level: Level,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Level {
+    Print,
+    Warning,
+    Error,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -28,6 +37,14 @@ pub enum Page {
 
 pub struct Output {
     lines: Vec<Line>,
+    /// The lines that are listed: all of them, unless something is picked or typed.
+    shown: Vec<usize>,
+    /// Lists only these.
+    only: Option<Level>,
+    typed: String,
+    filter: Entity<Editor>,
+    /// How many warnings and errors there are.
+    counts: [usize; 2],
     list: ListState,
     problems: Vec<Problem>,
     problem_list: ListState,
@@ -52,11 +69,24 @@ impl HasMenu for Output {
 }
 
 impl Output {
-    pub fn new(_: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let filter = text_field("Filter...", 11., window, cx);
+        cx.subscribe(&filter, |this, filter, event: &EditorEvent, cx| {
+            if matches!(event, EditorEvent::BufferEdited) {
+                this.typed = filter.read(cx).text(cx).trim().to_lowercase();
+                this.sift(cx);
+            }
+        })
+        .detach();
         let list = ListState::new(0, ListAlignment::Top, px(200.));
         list.set_follow_mode(FollowMode::Tail);
         Self {
             lines: Vec::new(),
+            shown: Vec::new(),
+            only: None,
+            typed: String::new(),
+            filter,
+            counts: [0; 2],
             list,
             problems: Vec::new(),
             problem_list: ListState::new(0, ListAlignment::Top, px(200.)),
@@ -84,6 +114,21 @@ impl Output {
         cx.notify();
     }
 
+    fn fits(&self, line: &Line) -> bool {
+        self.only.is_none_or(|only| only == line.level)
+            && (self.typed.is_empty() || line.text.to_lowercase().contains(&self.typed))
+    }
+
+    /// Finds the lines to list, after a filter changed.
+    fn sift(&mut self, cx: &mut Context<Self>) {
+        self.shown = (0..self.lines.len())
+            .filter(|index| self.fits(&self.lines[*index]))
+            .collect();
+        self.list.reset(self.shown.len());
+        self.list.set_follow_mode(FollowMode::Tail);
+        cx.notify();
+    }
+
     fn line_menu(
         &mut self,
         index: usize,
@@ -96,24 +141,36 @@ impl Output {
         };
         let line = line.text.to_string();
         let all = window.handler_for(&cx.entity(), |this, _, cx| {
-            let lines: Vec<&str> = this.lines.iter().map(|line| line.text.as_ref()).collect();
+            let lines = this.shown.iter().map(|index| &this.lines[*index]);
+            let lines: Vec<&str> = lines.map(|line| line.text.as_ref()).collect();
             cx.write_to_clipboard(ClipboardItem::new_string(lines.join("\n")));
         });
+        let copy_all = if self.shown.len() < self.lines.len() {
+            "Copy what is listed"
+        } else {
+            "Copy everything"
+        };
         self.open_menu(event.position, window, cx, move |menu| {
             menu.entry("Copy line", None, move |_, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(line.clone()))
             })
-            .entry("Copy everything", None, all)
+            .entry(copy_all, None, all)
         });
     }
 
     fn output_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let index = self.shown[index];
         let line = &self.lines[index];
+        let paint = match line.level {
+            Level::Error => ACCENT,
+            Level::Warning => WARNING,
+            Level::Print => NORMAL,
+        };
         div()
             .w_full()
             .text_size(px(11.))
             .line_height(px(17.))
-            .text_color(color(line.color))
+            .text_color(color(paint))
             .child(line.text.clone())
             .on_mouse_down(
                 MouseButton::Right,
@@ -163,30 +220,126 @@ impl Output {
     }
 
     pub fn push(&mut self, level: &str, text: &str, cx: &mut Context<Self>) {
-        let color = match level {
-            "error" => ACCENT,
-            "warn" | "warning" => WARNING,
-            _ => NORMAL,
+        let level = match level {
+            "error" => Level::Error,
+            "warn" | "warning" => Level::Warning,
+            _ => Level::Print,
         };
         let time = chrono::Local::now().format("%H:%M");
         if self.lines.len() == MOST_LINES {
             let dropped = MOST_LINES / 10;
-            self.lines.drain(..dropped);
-            self.list.splice(0..dropped, 0);
+            for line in self.lines.drain(..dropped) {
+                count(&mut self.counts, line.level, |count| *count -= 1);
+            }
+            let gone = self.shown.partition_point(|index| *index < dropped);
+            self.shown.drain(..gone);
+            self.shown.iter_mut().for_each(|index| *index -= dropped);
+            self.list.splice(0..gone, 0);
         }
-        let end = self.lines.len();
-        self.lines.push(Line {
+        count(&mut self.counts, level, |count| *count += 1);
+        let line = Line {
             text: format!("[{time}] {text}").into(),
-            color,
-        });
-        self.list.splice(end..end, 1);
+            level,
+        };
+        if self.fits(&line) {
+            let end = self.shown.len();
+            self.shown.push(self.lines.len());
+            self.list.splice(end..end, 1);
+        }
+        self.lines.push(line);
         cx.notify();
     }
 
     fn clear(&mut self, cx: &mut Context<Self>) {
         self.lines.clear();
-        self.list.reset(0);
-        cx.notify();
+        self.counts = [0; 2];
+        self.sift(cx);
+    }
+
+    /// All, warnings or errors.
+    fn levels(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let choices = [
+            ("all", "All", None, 0, QUIET),
+            (
+                "warnings",
+                "Warnings",
+                Some(Level::Warning),
+                self.counts[0],
+                WARNING,
+            ),
+            (
+                "errors",
+                "Errors",
+                Some(Level::Error),
+                self.counts[1],
+                ACCENT,
+            ),
+        ]
+        .map(|(id, name, level, count, paint)| {
+            let picked = self.only == level;
+            div()
+                .id(id)
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(24.))
+                .px(px(8.))
+                .gap(px(5.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .when(picked, |choice| choice.bg(color(HOVER)))
+                .when(!picked, |choice| {
+                    choice.hover(|style| style.bg(color(ROW_HOVER)))
+                })
+                .child(label(name, 11., if picked { STRONG } else { NORMAL }))
+                .when(count > 0, |choice| {
+                    choice.child(label(count.to_string(), 10.5, paint))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.only = level;
+                    this.sift(cx);
+                }))
+        });
+        div().flex().flex_none().gap(px(2.)).children(choices)
+    }
+
+    fn filter_box(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let clear = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.filter
+                .update(cx, |filter, cx| filter.clear(window, cx));
+        };
+        div()
+            .id("filter")
+            .key_context("OutputFilter")
+            .on_action(
+                cx.listener(move |this, _: &::menu::Cancel, window, cx| clear(this, window, cx)),
+            )
+            .flex()
+            .flex_shrink(1.)
+            .items_center()
+            .w(px(170.))
+            .min_w(px(70.))
+            .h(px(24.))
+            .pl(px(7.))
+            .pr(px(3.))
+            .gap(px(6.))
+            .rounded(px(5.))
+            .border_1()
+            .border_color(color(OUTLINE))
+            .bg(color(EDITOR))
+            .cursor_text()
+            .child(icon("magnify", 13., QUIET))
+            .child(div().flex_1().min_w_0().child(self.filter.clone()))
+            .when(!self.typed.is_empty(), |filter| {
+                filter.child(
+                    icon_button("end-filter", "close", 18., 11., QUIET)
+                        .on_click(cx.listener(move |this, _, window, cx| clear(this, window, cx))),
+                )
+            })
+            .on_click(cx.listener(|this, _, window, cx| {
+                let focus = this.filter.focus_handle(cx);
+                window.focus(&focus, cx);
+            }))
     }
 
     fn tab(&self, page: Page, cx: &mut Context<Self>) -> impl IntoElement {
@@ -207,6 +360,7 @@ impl Output {
         div()
             .id(id)
             .flex()
+            .flex_none()
             .items_center()
             .h_full()
             .px(px(12.))
@@ -226,13 +380,21 @@ impl Output {
     }
 }
 
+/// Changes how many warnings or errors there are.
+fn count(counts: &mut [usize; 2], level: Level, change: impl FnOnce(&mut usize)) {
+    match level {
+        Level::Print => {}
+        Level::Warning => change(&mut counts[0]),
+        Level::Error => change(&mut counts[1]),
+    }
+}
+
 impl Render for Output {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let empty = match self.page {
-            Page::Problems if self.problems.is_empty() => {
-                Some("No syntax errors in the open tabs.")
-            }
+            Page::Problems if self.problems.is_empty() => Some("No problems in the open tabs."),
             Page::Output if self.lines.is_empty() => Some("What your scripts print shows up here."),
+            Page::Output if self.shown.is_empty() => Some("No line fits the filter."),
             _ => None,
         };
         let (rows, edge) = match self.page {
@@ -266,27 +428,33 @@ impl Render for Output {
                     .pr(px(8.))
                     .child(self.tab(Page::Problems, cx))
                     .child(self.tab(Page::Output, cx))
-                    .child(div().flex_1())
+                    .child(div().flex_1().min_w(px(8.)))
                     .when(self.page == Page::Output, |bar| {
-                        bar.child(
-                            div()
-                                .id("clear-output")
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .gap(px(6.))
-                                .w(px(67.))
-                                .h(px(24.))
-                                .rounded(px(5.))
-                                .border_1()
-                                .border_color(color(OUTLINE))
-                                .bg(color(RAISED))
-                                .cursor_pointer()
-                                .hover(|style| style.bg(color(HOVER)))
-                                .child(icon("notification-clear-all", 14., NORMAL))
-                                .child(semibold("Clear", 11., NORMAL))
-                                .on_click(cx.listener(|this, _, _, cx| this.clear(cx))),
-                        )
+                        bar.gap(px(0.))
+                            .child(self.levels(cx))
+                            .child(space(px(8.)))
+                            .child(self.filter_box(cx))
+                            .child(space(px(8.)))
+                            .child(
+                                div()
+                                    .id("clear-output")
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(px(6.))
+                                    .w(px(67.))
+                                    .h(px(24.))
+                                    .rounded(px(5.))
+                                    .border_1()
+                                    .border_color(color(OUTLINE))
+                                    .bg(color(RAISED))
+                                    .cursor_pointer()
+                                    .hover(|style| style.bg(color(HOVER)))
+                                    .child(icon("notification-clear-all", 14., NORMAL))
+                                    .child(semibold("Clear", 11., NORMAL))
+                                    .on_click(cx.listener(|this, _, _, cx| this.clear(cx))),
+                            )
                     }),
             )
             .child(match empty {

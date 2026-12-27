@@ -26,6 +26,9 @@ const OUTPUT_CHANNEL: &str = "relapsegtk.session.v2";
 /// Tells which server the game is in, and takes over the game's rconsole functions.
 const CONSOLE_CHANNEL: &str = "relapsegtk.console.v3";
 const CONSOLE_SCRIPT: &str = include_str!("../luau/console.luau");
+/// Tells what is in the game, for suggestions. Only reads.
+const LOOKUP_CHANNEL: &str = "lapse.datamodel.v1";
+const LOOKUP_SCRIPT: &str = include_str!("../luau/datamodel.luau");
 const OUTPUT_KEY: &str = "__relapsegtk_session_v2";
 const OUTPUT_SCRIPT: &str = include_str!("../luau/session.luau");
 /// Between tries to get the output back.
@@ -78,6 +81,7 @@ enum Message {
         answer: Sender<Result<()>>,
     },
     Place(PathBuf, Sender<Result<Place>>),
+    Look(PathBuf, Value, Sender<Result<Value>>),
     Scanned(Vec<Client>),
     Main(PathBuf, main_channel::Event),
 }
@@ -152,6 +156,31 @@ impl Link {
             .ok();
         async move { answered.recv().await.unwrap_or_else(|_| Err(gone())) }
     }
+
+    pub fn lookups(&self) -> Lookups {
+        Lookups(self.messages.clone())
+    }
+}
+
+/// Asks games what is in them.
+#[derive(Clone)]
+pub struct Lookups(Sender<Message>);
+
+impl Lookups {
+    /// What is at `path`, like `[{"n":"game"},{"n":"Players","k":"service"}]`: an answer with its
+    /// `class` and `children`, each with a name `n` and class `c`. Runs our lookup script in the
+    /// game the first time.
+    pub fn look(
+        &self,
+        client: &Path,
+        path: Value,
+    ) -> impl Future<Output = Result<Value>> + Send + use<> {
+        let (answer, answered) = bounded(1);
+        self.0
+            .try_send(Message::Look(client.to_owned(), path, answer))
+            .ok();
+        async move { answered.recv().await.unwrap_or_else(|_| Err(gone())) }
+    }
 }
 
 fn gone() -> Error {
@@ -160,12 +189,22 @@ fn gone() -> Error {
 
 type Output = Arc<Mutex<Option<Channel>>>;
 
+/// One question at a time.
+type Looking = Arc<smol::lock::Mutex<Option<LookupChannel>>>;
+
+struct LookupChannel {
+    channel: Channel,
+    answers: Receiver<Value>,
+    asked: u32,
+}
+
 struct Game {
     client: Arc<Client>,
     profile: String,
     ready: bool,
     session: u64,
     output: Output,
+    looking: Looking,
     /// Keeps the output for as long as this game session lasts.
     keep: Option<Task<()>>,
 }
@@ -250,6 +289,18 @@ impl State {
                     })
                     .detach();
                 }
+                Some(Message::Look(id, path, answer)) => {
+                    let game = self.games.get(&id).filter(|game| game.ready);
+                    let game = game.map(|game| (game.client.clone(), game.looking.clone()));
+                    smol::spawn(async move {
+                        let result = match game {
+                            Some((client, looking)) => look(&client, &looking, path).await,
+                            None => Err(gone()),
+                        };
+                        answer.try_send(result).ok();
+                    })
+                    .detach();
+                }
                 Some(Message::Main(id, event)) => self.on_main(id, event),
             }
         }
@@ -305,6 +356,7 @@ impl State {
             session: client.main().session(),
             client: Arc::new(client),
             output: Output::default(),
+            looking: Looking::default(),
             keep: None,
         };
         self.follow(&mut game);
@@ -348,6 +400,7 @@ impl State {
     fn follow(&self, game: &mut Game) {
         game.keep = None;
         game.output = Output::default();
+        game.looking = Looking::default();
         if game.ready {
             game.keep = Some(smol::spawn(keep_output(
                 game.client.clone(),
@@ -527,6 +580,49 @@ async fn ask_place(client: &Client) -> Result<Place> {
         Ok(Some(named)) if named.job == place.job => Ok(named),
         _ => Ok(place),
     }
+}
+
+async fn look(client: &Client, looking: &Looking, path: Value) -> Result<Value> {
+    let mut looking = looking.lock().await;
+    if !looking
+        .as_ref()
+        .is_some_and(|looking| looking.channel.connected())
+    {
+        let (tell, answers) = unbounded();
+        let channel = open_script(
+            client,
+            (LOOKUP_SCRIPT, "relapse-ide-lookup.luau"),
+            LOOKUP_CHANNEL,
+            move |event| {
+                if let transport::Event::Message(message) = event {
+                    tell.try_send(message).ok();
+                }
+            },
+        )
+        .await?;
+        *looking = Some(LookupChannel {
+            channel,
+            answers,
+            asked: 0,
+        });
+    }
+    let looking = looking.as_mut().ok_or_else(gone)?;
+    looking.asked += 1;
+    let id = looking.asked;
+    looking
+        .channel
+        .send(&json!({ "op": "resolve", "id": id, "path": path }))
+        .await?;
+    within(Duration::from_secs(2), async {
+        loop {
+            let answer = looking.answers.recv().await.map_err(|_| gone())?;
+            // Not a late answer to an earlier question.
+            if answer["id"].as_f64() == Some(f64::from(id)) {
+                return Ok(answer);
+            }
+        }
+    })
+    .await
 }
 
 fn receive(message: &Value, profile: &str, events: &Sender<Event>) {

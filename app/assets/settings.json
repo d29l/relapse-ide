@@ -46,6 +46,10 @@
  "auto_update": false,
  "disable_ai": true,
  "show_edit_predictions": false,
+ "auto_signature_help": true,
+ "completions": {
+  "words": "disabled"
+ },
  "enable_language_server": false,
  "git": {
   "git_gutter": "hide",

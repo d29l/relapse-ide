@@ -327,6 +327,21 @@ impl Editor {
             self.hide_context_menu(window, cx);
         }
 
+        // Relapse IDE: Enter after a whole `end` or `then` is a new line, not a suggestion.
+        if let Some(query) = &query
+            && !is_showing_snippet_choices
+            && self
+                .completion_provider
+                .as_ref()
+                .is_some_and(|provider| provider.is_whole(query))
+        {
+            self.completion_tasks.clear();
+            if menu_is_open {
+                self.hide_context_menu(window, cx);
+            }
+            return;
+        }
+
         let mut ignore_word_threshold = false;
         let provider = match requested_source {
             Some(CompletionsMenuSource::Normal) | None => self.completion_provider.clone(),
@@ -802,7 +817,6 @@ impl Editor {
             .borrow()
             .get(candidate_id)?
             .clone();
-        cx.stop_propagation();
 
         let buffer_handle = completions_menu.buffer.clone();
         let multibuffer_snapshot = self.buffer.read(cx).snapshot(cx);
@@ -833,6 +847,11 @@ impl Editor {
         let old_text = buffer
             .text_for_range(replace_range.clone())
             .collect::<String>();
+        // Relapse IDE: it's all there already, so Enter is a new line.
+        if snippet.is_none() && old_text == new_text {
+            return None;
+        }
+        cx.stop_propagation();
         let (lookbehind, lookahead) = if buffer.remote_id() == buffer_snapshot.remote_id() {
             let lookbehind = newest_range_buffer
                 .start
@@ -1117,6 +1136,11 @@ pub trait CompletionProvider {
 
     fn filter_completions(&self) -> bool {
         true
+    }
+
+    /// Relapse IDE: whether nothing should be suggested for this word any longer.
+    fn is_whole(&self, _word: &str) -> bool {
+        false
     }
 
     fn show_snippets(&self) -> bool {

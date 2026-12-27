@@ -12007,6 +12007,16 @@ pub trait SemanticsProvider {
         cx: &mut App,
     ) -> Option<Task<Option<Vec<project::Hover>>>>;
 
+    /// Relapse IDE: help for the arguments of the call at `position`.
+    fn signature_help(
+        &self,
+        _buffer: &Entity<Buffer>,
+        _position: text::Anchor,
+        _cx: &mut App,
+    ) -> Option<Task<Option<Vec<project::lsp_command::SignatureHelp>>>> {
+        None
+    }
+
     fn debugger_hover(
         &self,
         _buffer: &Entity<Buffer>,

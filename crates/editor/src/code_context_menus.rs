@@ -1866,6 +1866,8 @@ enum MatchTier<'a> {
     WordStartMatch {
         sort_exact: Reverse<i32>,
         sort_snippet: Reverse<i32>,
+        /// Relapse IDE: `car` is `My Car` before anything with those letters spread over it.
+        sort_scattered: bool,
         sort_score: Reverse<OrderedFloat<f64>>,
         sort_positions: Vec<usize>,
         sort_exact_case_matches: Reverse<usize>,
@@ -1963,9 +1965,24 @@ fn match_tier<'a, 'query>(
             0
         });
 
+        let sort_scattered = {
+            let text = &string_match.string;
+            let start = string_match.positions.first().copied().unwrap_or(0);
+            let end = string_match.positions.last().copied().unwrap_or(0);
+            let before = text.get(..start).and_then(|text| text.chars().next_back());
+            let word_start = before.is_none_or(|before| !before.is_alphanumeric())
+                || text.get(start..).is_some_and(|text| text.starts_with(char::is_uppercase));
+            let together = string_match
+                .positions
+                .windows(2)
+                .all(|pair| text.get(pair[0]..pair[1]).is_some_and(|text| text.chars().count() == 1));
+            !(word_start && together && end >= start)
+        };
+
         MatchTier::WordStartMatch {
             sort_exact,
             sort_snippet,
+            sort_scattered,
             sort_score,
             sort_positions,
             sort_exact_case_matches,

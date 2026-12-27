@@ -24,6 +24,9 @@ pub struct Prefs {
     pub pinned_lines: bool,
     pub cursor_blink: bool,
     pub problems: bool,
+    pub suggestions: bool,
+    /// Suggests what is in the running game.
+    pub from_game: bool,
     pub scripts: Option<PathBuf>,
     /// Shows Home when there is nothing else to show.
     pub home: bool,
@@ -39,6 +42,8 @@ impl Default for Prefs {
             pinned_lines: true,
             cursor_blink: true,
             problems: true,
+            suggestions: true,
+            from_game: true,
             scripts: None,
             home: true,
         }

@@ -5,6 +5,7 @@
 #
 # Own HOME and XDG folders, no session bus, fake sockets: never the real screen, settings,
 # scripts or game. The test script gets: shot <name>, drive <steps...>, start [files], stop [kill], $home, $lib, $out.
+# LUAU_LSP is the luau-lsp for suggestions ("" for none); without it the app would download its own.
 # MOCK sets the fake clients ("Default Alt:never"; "" for none).
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -45,6 +46,9 @@ fi
 if [ -n "${SETTINGS_FOR_ZED:-}" ]; then mkdir -p "$home/.config/zed"; cp "$SETTINGS_FOR_ZED" "$home/.config/zed/settings.json"; fi
 files=()
 for f in "$@"; do files+=("${f/#@lib/$lib}"); done
+default_lsp=~/.cache/relapse-ide-dl/luau-lsp/bin/luau-lsp
+[ -x "$default_lsp" ] || default_lsp=
+export LUAU_LSP=${LUAU_LSP-$default_lsp}
 export bin base root APPENV=${APPENV:-} WRAP=${WRAP:-} START=${START:-1.5}
 # Starts the app and waits for its window (right after a build the program is still being written
 # to disk). Tests can end it with `stop` and start it again.
@@ -52,7 +56,7 @@ start() {
   # shellcheck disable=SC2086
   env -i HOME="$home" PATH=/usr/bin:/bin XDG_RUNTIME_DIR="$xdg" WAYLAND_DISPLAY=wayland-1 \
     XDG_CONFIG_HOME="$home/.config" XDG_DATA_HOME="$home/.local/share" XDG_STATE_HOME="$home/.local/state" XDG_CACHE_HOME="$home/.cache" \
-    DBUS_SESSION_BUS_ADDRESS=disabled: RELAPSE_IDE_SOCKET_DIR="$sock" RUST_BACKTRACE=1 $APPENV \
+    RELAPSE_IDE_LUAU_LSP="$LUAU_LSP" DBUS_SESSION_BUS_ADDRESS=disabled: RELAPSE_IDE_SOCKET_DIR="$sock" RUST_BACKTRACE=1 $APPENV \
     $WRAP "$bin" "$@" >>"$out/app.log" 2>&1 7>&- 8<&- &
   app=$!; echo "$app" >"$base/app.pid"; export app
   for _ in $(seq 150); do has_window && break; sleep 0.1; done

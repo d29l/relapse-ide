@@ -3,13 +3,16 @@
 
 mod accounts;
 mod assets;
+mod chain;
 mod home;
 mod instance;
 mod join_target;
 mod jump;
 mod look;
 mod luau;
+mod luau_lsp;
 mod menu;
+mod outline;
 mod output;
 mod palette;
 mod prefs;
@@ -18,6 +21,7 @@ mod settings_page;
 mod shell;
 mod sidebar;
 mod state;
+mod suggest;
 
 use std::{path::PathBuf, sync::Arc};
 
@@ -36,8 +40,9 @@ use smol::channel::Receiver;
 
 use crate::{
     shell::{
-        Bigger, CloseTab, Execute, FindFile, GoToLine, JumpHints, NewTab, NextTab, NormalSize,
-        OpenFile, OpenPalette, PreviousTab, ReopenTab, Save, Settings, Shell, Smaller, ToggleSplit,
+        Bigger, CloseTab, Execute, FindFile, GoToFunction, GoToLine, JumpHints, NewTab, NextTab,
+        NormalSize, OpenFile, OpenPalette, PreviousTab, ReopenTab, Save, Settings, Shell, Smaller,
+        ToggleSplit,
     },
     state::State,
 };
@@ -140,6 +145,7 @@ fn start(files: Vec<PathBuf>, more_files: Receiver<Vec<PathBuf>>, fs: Arc<dyn Fs
             KeyBinding::new("ctrl-\\", ToggleSplit, context),
             KeyBinding::new("ctrl-p", FindFile, context),
             KeyBinding::new("ctrl-g", GoToLine, context),
+            KeyBinding::new("ctrl-shift-o", GoToFunction, context),
             KeyBinding::new("ctrl-,", Settings, context),
             KeyBinding::new("ctrl-shift-p", OpenPalette, context),
             KeyBinding::new("f1", OpenPalette, context),
@@ -155,6 +161,8 @@ fn start(files: Vec<PathBuf>, more_files: Receiver<Vec<PathBuf>>, fs: Arc<dyn Fs
         "NameBox > Editor",
         "LineBox > Editor",
         "Palette > Editor",
+        "Outline > Editor",
+        "OutputFilter > Editor",
     ] {
         cx.bind_keys([
             KeyBinding::new("enter", ::menu::Confirm, Some(context)),

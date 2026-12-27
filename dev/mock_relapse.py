@@ -14,6 +14,15 @@ import hashlib, json, os, re, socket, struct, sys, threading, time
 
 CHANNEL = "relapsegtk.session.v2"
 CONSOLE = "relapsegtk.console.v3"
+LOOKUP = "lapse.datamodel.v1"
+# What the fake games hold, by path: class and children.
+GAME = {
+    ("game",): ("DataModel", {"Workspace": "Workspace", "Players": "Players"}),
+    ("workspace",): ("Workspace", {"Baseplate": "Part", "My Car": "Model", "Zombies": "Folder"}),
+    ("game", "Workspace"): ("Workspace", {"Baseplate": "Part", "My Car": "Model", "Zombies": "Folder"}),
+    ("workspace", "Zombies"): ("Folder", {"Walker": "Model", "Runner": "Model"}),
+    ("workspace", "Baseplate"): ("Part", {}),
+}
 
 
 def send(conn, obj):
@@ -49,7 +58,7 @@ class Client:
         self.wait = float(option[5:]) if option.startswith("wait=") else 0
         self.ready_at = None  # counted from the first connection, however late that is
         self.never = option == "never"
-        self.lose, self.published, self.console, self.peers = lose, False, False, []
+        self.lose, self.published, self.console, self.lookup, self.peers = lose, False, False, False, []
         self.server = socket.socket(socket.AF_UNIX)
         path = f"{directory}/relapse-{self.name}.sock"
         if os.path.exists(path):
@@ -91,6 +100,15 @@ class Client:
             for message in ({"type": "state", "title": "", "visible": False}, place, {**place, "name": f"Game of {self.name}"}):
                 send(conn, message)
             return recv(conn)
+        if channel == LOOKUP and self.lookup:
+            send(conn, {"ok": True, "version": 1, "max_message_bytes": 8388608})
+            while True:
+                asked = recv(conn)
+                steps = tuple(step["n"] for step in asked["path"])
+                print(f"looked {self.name} {'.'.join(steps)}", flush=True)
+                class_, children = GAME.get(steps, (None, {}))
+                answer = {"ok": True, "class": class_, "children": [{"n": n, "c": c} for n, c in children.items()], "more": 0}
+                send(conn, {"type": "resolved", "id": asked["id"], **(answer if class_ else {"ok": False, "error": "not found"})})
         if channel != "@main":
             return send(conn, {"ok": False, "error": "unknown_channel"})
         send(conn, {"ok": True, "version": 1, "max_message_bytes": 8388608})
@@ -120,6 +138,9 @@ class Client:
         if "RelapseChannel.new" in source and CONSOLE in source:
             self.console = True
             return print(f"console script {self.name}", flush=True)
+        if "RelapseChannel.new" in source and LOOKUP in source:
+            self.lookup = True
+            return print(f"lookup script {self.name}", flush=True)
         wrapped = WRAPPED.fullmatch(source)
         if wrapped:
             source, name = unescape(wrapped[1]), unescape(wrapped[2])

@@ -30,8 +30,8 @@ static STARTS: &[Start] = &[
     Start {
         icon: "folder-outline",
         title: "Open folder...",
-        keys: "",
-        run: |shell, _, cx| shell.pick_folder(cx),
+        keys: "Ctrl+K Ctrl+O",
+        run: |shell, window, cx| shell.ask_folder(window, cx),
     },
     Start {
         icon: "account-multiple-outline",

@@ -50,6 +50,7 @@ actions!(
         Execute,
         NewTab,
         OpenFile,
+        OpenFolder,
         CloseTab,
         ReopenTab,
         NextTab,
@@ -166,10 +167,26 @@ static COMMANDS: &[Command] = &[
         },
     },
     Command {
-        icon: "folder-outline",
+        icon: "file-document-outline",
         title: "Open file",
         detail: "Pick a script from anywhere",
         run: |shell, window, cx| shell.ask_open(window, cx),
+    },
+    Command {
+        icon: "folder-outline",
+        title: "Open folder",
+        detail: "Show another folder in the sidebar",
+        run: |shell, window, cx| shell.ask_folder(window, cx),
+    },
+    Command {
+        icon: "folder-outline",
+        title: "Open scripts folder",
+        detail: "Go back to your scripts in the sidebar",
+        run: |shell, _, cx| {
+            shell
+                .sidebar
+                .update(cx, |sidebar, cx| sidebar.open_folder(None, cx))
+        },
     },
     Command {
         icon: "close",
@@ -414,7 +431,7 @@ impl Shell {
             SettingsEvent::ScriptsFolder => {
                 let folder = prefs::scripts_folder(cx);
                 this.sidebar
-                    .update(cx, |sidebar, cx| sidebar.set_folder(folder, cx));
+                    .update(cx, |sidebar, cx| sidebar.set_scripts(folder, cx));
             }
             SettingsEvent::Problems => {
                 for tab in &this.tabs {
@@ -760,6 +777,7 @@ impl Shell {
                 path,
                 close,
             } => self.save_as(buffer.clone(), path.clone(), *close, window, cx),
+            SidebarEvent::AskFolder => self.ask_folder(window, cx),
             SidebarEvent::Say(text) => self.say("error", text, cx),
             SidebarEvent::Leave => self.focus_editor(window, cx),
             SidebarEvent::Changed => {
@@ -772,7 +790,16 @@ impl Shell {
 
     // Tabs
 
+    /// A file in a tab, or a folder in the sidebar.
     pub fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if path.is_dir() {
+            self.sidebar
+                .update(cx, |sidebar, cx| sidebar.open_folder(Some(path), cx));
+            if self.tabs.is_empty() && self.page == Page::Editor {
+                self.nothing_open(window, cx);
+            }
+            return;
+        }
         self.leave_settings();
         let known = self
             .tabs
@@ -817,22 +844,31 @@ impl Shell {
     }
 
     pub fn ask_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask_paths(false, window, cx);
+    }
+
+    pub fn ask_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask_paths(true, window, cx);
+    }
+
+    fn ask_paths(&mut self, folder: bool, window: &mut Window, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
+            files: !folder,
+            directories: folder,
+            multiple: !folder,
             prompt: Some("Open".into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let picked = picked.await;
             this.update_in(cx, |this, window, cx| match picked {
-                Ok(Ok(Some(files))) => {
-                    for file in files {
-                        this.open(file, window, cx);
+                Ok(Ok(Some(paths))) => {
+                    for path in paths {
+                        this.open(path, window, cx);
                     }
                 }
                 Ok(Err(error)) => {
-                    this.say("error", &format!("Can't ask for a file: {error:#}"), cx)
+                    let what = if folder { "folder" } else { "file" };
+                    this.say("error", &format!("Can't ask for a {what}: {error:#}"), cx)
                 }
                 _ => {}
             })
@@ -1023,11 +1059,6 @@ impl Shell {
                 Page::Editor
             };
         }
-    }
-
-    pub fn pick_folder(&mut self, cx: &mut Context<Self>) {
-        self.settings
-            .update(cx, |settings, cx| settings.pick_folder(cx));
     }
 
     pub fn toggle_home_at_start(&mut self, cx: &mut Context<Self>) {
@@ -1682,7 +1713,7 @@ impl Shell {
         let save = self.project.update(cx, |project, cx| {
             match project.project_path_for_absolute_path(&path, cx) {
                 Some(at) => project.save_buffer_as(buffer, at, cx),
-                None => Task::ready(Err(anyhow::anyhow!("it isn't in the scripts folder"))),
+                None => Task::ready(Err(anyhow::anyhow!("it isn't in the open folder"))),
             }
         });
         self.sidebar
@@ -2519,6 +2550,7 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &Execute, _, cx| this.execute(cx)))
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
             .on_action(cx.listener(|this, _: &OpenFile, window, cx| this.ask_open(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenFolder, window, cx| this.ask_folder(window, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 if let Some(id) = this.active().map(Tab::id) {
                     this.close(id, window, cx);

@@ -31,6 +31,7 @@ never replaced without asking. The light or dark look follows the desktop, or is
 | --- | --- |
 | Ctrl+Enter, F5 | Execute |
 | Ctrl+Shift+P, F1 | All commands; `>` and a name opens a file |
+| Ctrl+K Ctrl+O | Open another folder in the sidebar |
 | Ctrl+P | Find a file |
 | Ctrl+F, Ctrl+H | Find, replace |
 | Ctrl+G | Go to a line |
@@ -51,7 +52,7 @@ You need Rust (rustup picks the right version by itself), and:
 
 ```sh
 cargo build --release
-./target/release/relapse-ide [files...]
+./target/release/relapse-ide [files or folders...]
 ```
 
 The first build compiles over 800 crates and needs several GB of disk space. Later ones only
@@ -61,7 +62,8 @@ rebuild what changed. On a small machine, `cargo build --release -j3` keeps it u
 again also updates it; `dev/desktop_entry.sh remove` takes it out.
 
 The app needs a graphics card with Vulkan. It lists the scripts in `~/.config/relapse/scripts`
-(Settings can pick another folder).
+(Settings can pick another folder). To work somewhere else for a while, click the folder's name above
+the list, or open a folder from Home; your scripts stay one click away.
 
 ## Layout
 

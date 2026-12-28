@@ -12,7 +12,7 @@ use crate::look::*;
 
 pub struct Menu {
     view: Entity<ContextMenu>,
-    at: Point<Pixels>,
+    pub at: Point<Pixels>,
     _closed: Subscription,
 }
 

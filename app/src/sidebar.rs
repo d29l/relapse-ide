@@ -1,19 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! File search, recents and the scripts folder. Redraws apart from the code.
+//! File search, recents and the open folder. Redraws apart from the code.
 
-use std::path::{Path, PathBuf};
+use std::{
+    cell::Cell,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 use collections::HashSet;
 use editor::{Editor, EditorEvent};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, Focusable as _, FontWeight,
-    ListAlignment, ListState, MouseButton, MouseDownEvent, PromptLevel, SharedString, Subscription,
-    Window, div, list, prelude::*, px,
+    ListAlignment, ListState, MouseButton, MouseDownEvent, Pixels, Point, PromptLevel,
+    SharedString, Subscription, Window, canvas, div, list, point, prelude::*, px,
 };
 use language::Buffer;
 use path::rel_path::RelPath;
-use project::{Project, Worktree};
-use ui::Tooltip;
+use project::{Project, ProjectPath, Worktree};
+use ui::{IconPosition, Tooltip};
 use worktree::{EntryKind, Snapshot};
 
 use crate::{
@@ -24,6 +28,7 @@ use crate::{
 
 const MOST_RECENTS: usize = 7;
 const MOST_RESULTS: usize = 200;
+const MOST_FOLDERS: usize = 6;
 
 pub enum SidebarEvent {
     Open(PathBuf),
@@ -35,6 +40,8 @@ pub enum SidebarEvent {
         close: bool,
     },
     Say(String),
+    /// "Open folder..." was chosen.
+    AskFolder,
     /// Done here: the cursor goes back to the code.
     Leave,
     /// Something to remember for the next start changed.
@@ -79,6 +86,12 @@ struct Row {
 
 pub struct Sidebar {
     project: Entity<Project>,
+    scripts: PathBuf,
+    /// Shown instead of the scripts.
+    chosen: Option<PathBuf>,
+    /// The last ones that were chosen.
+    last_folders: Vec<PathBuf>,
+    /// What is shown, once it could be read.
     folder: Option<Entity<Worktree>>,
     open_folders: HashSet<PathBuf>,
     rows: Vec<Row>,
@@ -91,6 +104,9 @@ pub struct Sidebar {
     picked: usize,
     naming: Option<Naming>,
     menu: Option<Menu>,
+    /// Where the list of folders opens, and whether it was open when its button was pressed.
+    folders_at: Rc<Cell<Point<Pixels>>>,
+    folders_were_open: bool,
     _events: Vec<Subscription>,
 }
 
@@ -107,6 +123,21 @@ pub fn file_name(path: &Path) -> SharedString {
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default()
         .into()
+}
+
+/// Short enough for a menu: the end of a path says the most.
+fn menu_path(path: &Path) -> String {
+    const MOST: usize = 44;
+    let path = short_path(path).to_string_lossy().into_owned();
+    let count = path.chars().count();
+    if count <= MOST {
+        return path;
+    }
+    let end: String = path.chars().skip(count - MOST).collect();
+    match end.find('/') {
+        Some(cut) => format!("\u{2026}{}", &end[cut..]),
+        None => format!("\u{2026}{end}"),
+    }
 }
 
 fn is_script(path: &Path) -> bool {
@@ -145,6 +176,9 @@ impl Sidebar {
         ];
         let mut this = Self {
             project,
+            scripts,
+            chosen: state.folder.clone(),
+            last_folders: state.last_folders.clone(),
             folder: None,
             open_folders: state.open_folders.iter().cloned().collect(),
             rows: Vec::new(),
@@ -156,40 +190,161 @@ impl Sidebar {
             picked: 0,
             naming: None,
             menu: None,
+            folders_at: Rc::default(),
+            folders_were_open: false,
             _events: events,
         };
-        this.set_folder(scripts, cx);
+        this.show_folder(cx);
         this
     }
 
-    pub fn set_folder(&mut self, scripts: PathBuf, cx: &mut Context<Self>) {
-        let made = std::fs::create_dir_all(&scripts);
-        let folder = self.project.update(cx, |project, cx| {
-            project.find_or_create_worktree(&scripts, true, cx)
-        });
+    /// The scripts folder is another one now.
+    pub fn set_scripts(&mut self, scripts: PathBuf, cx: &mut Context<Self>) {
+        self.scripts = scripts;
+        self.open_folder(None, cx);
+    }
+
+    /// None is the scripts folder.
+    pub fn open_folder(&mut self, folder: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.chosen = folder.filter(|folder| *folder != self.scripts);
+        if let Some(folder) = &self.chosen {
+            self.last_folders.retain(|known| known != folder);
+            self.last_folders.insert(0, folder.clone());
+            self.last_folders.truncate(MOST_FOLDERS);
+        }
+        self.naming = None;
+        self.show_folder(cx);
+        cx.emit(SidebarEvent::Changed);
+    }
+
+    fn show_folder(&mut self, cx: &mut Context<Self>) {
+        let chosen = self.chosen.clone();
+        let path = chosen.clone().unwrap_or_else(|| self.scripts.clone());
+        let ready = match &chosen {
+            Some(folder) => std::fs::read_dir(folder).map(drop),
+            None => std::fs::create_dir_all(&path),
+        };
+        // Its own, also inside another one: that may have left out parts of it.
+        let known = self
+            .project
+            .read(cx)
+            .visible_worktrees(cx)
+            .find(|folder| *folder.read(cx).abs_path() == *path);
+        let folder = match (&ready, known) {
+            (Err(_), _) => None,
+            (_, Some(known)) => Some(gpui::Task::ready(Ok(known))),
+            _ => Some(self.project.update(cx, |project, cx| {
+                project
+                    .worktree_store()
+                    .update(cx, |folders, cx| folders.create_worktree(&path, true, cx))
+            })),
+        };
         cx.spawn(async move |this, cx| {
-            let folder = match made {
-                Ok(()) => folder.await,
-                Err(error) => Err(error.into()),
+            let folder = match (ready, folder) {
+                (Ok(()), Some(folder)) => folder.await,
+                (Err(error), _) => Err(error.into()),
+                _ => return,
             };
-            this.update(cx, |this, cx| match folder {
-                Ok((folder, _)) => {
-                    this.folder = Some(folder);
-                    this.rebuild(cx);
+            this.update(cx, |this, cx| {
+                // Another one was chosen meanwhile.
+                if this.chosen != chosen {
+                    return;
                 }
-                Err(error) => cx.emit(SidebarEvent::Say(format!(
-                    "Can't open the scripts folder {}: {error:#}",
-                    scripts.display()
-                ))),
+                match folder {
+                    Ok(folder) => {
+                        this.folder = Some(folder);
+                        this.leave_folders(cx);
+                        this.rebuild(cx);
+                        this.list.scroll_to_reveal_item(0);
+                    }
+                    Err(error) => {
+                        cx.emit(SidebarEvent::Say(format!(
+                            "Can't open the folder {}: {error:#}",
+                            path.display()
+                        )));
+                        if let Some(folder) = chosen {
+                            this.last_folders.retain(|known| *known != folder);
+                            this.open_folder(None, cx);
+                        }
+                    }
+                }
             })
+            .ok();
         })
         .detach();
+    }
+
+    /// Stops watching the folders that were shown before, unless a tab still has a file from there.
+    fn leave_folders(&self, cx: &mut Context<Self>) {
+        let shown = self.folder.as_ref().map(|folder| folder.read(cx).id());
+        self.project.update(cx, |project, cx| {
+            let used: HashSet<_> = project
+                .opened_buffers(cx)
+                .iter()
+                .filter_map(|buffer| Some(buffer.read(cx).file()?.worktree_id(cx)))
+                .collect();
+            let folders: Vec<_> = project
+                .visible_worktrees(cx)
+                .map(|folder| folder.read(cx).id())
+                .filter(|id| Some(*id) != shown && !used.contains(id))
+                .collect();
+            for id in folders {
+                project.remove_worktree(id, cx);
+            }
+        });
+    }
+
+    /// Where a file is in the shown folder.
+    fn place(&self, path: &Path, cx: &App) -> Option<ProjectPath> {
+        let folder = self.folder.as_ref()?.read(cx);
+        let inside = path.strip_prefix(folder.abs_path()).ok()?;
+        Some(ProjectPath {
+            worktree_id: folder.id(),
+            path: RelPath::new(inside, folder.path_style()).ok()?.into_arc(),
+        })
+    }
+
+    fn folders_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity();
+        let open = |folder: Option<PathBuf>| {
+            window.handler_for(&this, move |this: &mut Self, _, cx| {
+                this.open_folder(folder.clone(), cx)
+            })
+        };
+        let scripts = open(None);
+        let others: Vec<_> = self
+            .last_folders
+            .iter()
+            .filter(|folder| **folder != self.scripts)
+            .map(|folder| {
+                let shown = self.chosen.as_ref() == Some(folder);
+                (menu_path(folder), shown, open(Some(folder.clone())))
+            })
+            .collect();
+        let ask = window.handler_for(&this, |_: &mut Self, _, cx| {
+            cx.emit(SidebarEvent::AskFolder)
+        });
+        let at_scripts = self.chosen.is_none();
+        let start = IconPosition::Start;
+        self.open_menu(self.folders_at.get(), window, cx, move |menu| {
+            let menu = menu.toggleable_entry("Scripts folder", at_scripts, start, None, scripts);
+            others
+                .into_iter()
+                .fold(menu, |menu, (name, shown, open)| {
+                    menu.toggleable_entry(name, shown, start, None, open)
+                })
+                .separator()
+                // Not a choice, but in line with them.
+                .toggleable_entry("Open folder...", false, start, None, ask)
+        });
     }
 
     pub fn remember(&self, state: &mut State) {
         state.recents = self.recents.clone();
         state.favourites = self.favourites.clone();
         state.open_folders = self.open_folders.iter().cloned().collect();
+        state.folder = self.chosen.clone();
+        state.last_folders = self.last_folders.clone();
     }
 
     pub fn opened(&mut self, path: &Path, cx: &mut Context<Self>) {
@@ -397,10 +552,10 @@ impl Sidebar {
 
     /// Folders that a .gitignore names are only read once they are opened.
     fn load_folder(&self, path: &Path, cx: &mut Context<Self>) {
+        let Some(at) = self.place(path, cx) else {
+            return;
+        };
         self.project.update(cx, |project, cx| {
-            let Some(at) = project.project_path_for_absolute_path(path, cx) else {
-                return;
-            };
             let Some(entry) = project.entry_for_path(&at, cx) else {
                 return;
             };
@@ -619,9 +774,9 @@ impl Sidebar {
 
     /// Through the project, so open tabs follow the file.
     fn rename(&mut self, old: PathBuf, new: PathBuf, cx: &mut Context<Self>) {
+        let places = self.place(&old, cx).zip(self.place(&new, cx));
         let renamed = self.project.update(cx, |project, cx| {
-            let from = project.project_path_for_absolute_path(&old, cx)?;
-            let to = project.project_path_for_absolute_path(&new, cx)?;
+            let (from, to) = places?;
             let entry = project.entry_for_path(&from, cx)?.id;
             Some(project.rename_entry(entry, to, cx))
         });
@@ -664,8 +819,8 @@ impl Sidebar {
                 return anyhow::Ok(());
             }
             let trashed = this.update(cx, |this, cx| {
+                let at = this.place(&path, cx)?;
                 this.project.update(cx, |project, cx| {
-                    let at = project.project_path_for_absolute_path(&path, cx)?;
                     let entry = project.entry_for_path(&at, cx)?.id;
                     project.trash_entry(entry, cx)
                 })
@@ -1075,9 +1230,21 @@ impl Render for Sidebar {
                 .child(self.tree(cx))
                 .children(self.menu.as_ref().map(Menu::element));
         }
-        let folder_name = self
+        let root = self
             .root(cx)
-            .map_or_else(|| "scripts".into(), |root| file_name(&root));
+            .unwrap_or_else(|| self.chosen.as_ref().unwrap_or(&self.scripts).clone());
+        let empty_folder = self.rows.is_empty()
+            && self.folder.as_ref().is_some_and(|folder| {
+                let root = folder.read(cx).root_entry();
+                root.is_some_and(|root| root.kind == EntryKind::Dir)
+            });
+        let folder_name = match root.file_name() {
+            Some(name) => name.to_string_lossy().into_owned(),
+            None => root.display().to_string(),
+        };
+        let folders_at = self.folders_at.clone();
+        let menu_at = self.menu.as_ref().map(|menu| menu.at);
+        let folders_open = menu_at == Some(folders_at.get());
         let room = MOST_RECENTS.saturating_sub(self.favourites.len());
         let recents: Vec<_> = self
             .favourites
@@ -1143,7 +1310,52 @@ impl Render for Sidebar {
                     .pt(px(4.))
                     .pl(px(12.))
                     .pr(px(11.))
-                    .child(heading(folder_name))
+                    .child(
+                        div()
+                            .id("folders")
+                            .relative()
+                            .flex()
+                            .items_center()
+                            .min_w_0()
+                            .h(px(23.))
+                            .ml(px(-6.))
+                            .px(px(6.))
+                            .gap(px(3.))
+                            .rounded(px(5.))
+                            .cursor_pointer()
+                            .when(folders_open, |button| button.bg(color(HOVER)))
+                            .hover(|style| style.bg(color(HOVER)))
+                            .child(
+                                label(folder_name, 10., QUIET)
+                                    .font_weight(FontWeight::BOLD)
+                                    .min_w_0()
+                                    .truncate(),
+                            )
+                            .child(icon("chevron-down", 12., QUIET))
+                            .child(
+                                canvas(
+                                    move |bounds, _, _| {
+                                        folders_at.set(bounds.bottom_left() + point(px(0.), px(3.)))
+                                    },
+                                    |_, _, _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            )
+                            .when(!folders_open, |button| {
+                                button
+                                    .tooltip(Tooltip::text(short_path(&root).display().to_string()))
+                            })
+                            .capture_any_mouse_down(cx.listener(move |this, _, _, _| {
+                                this.folders_were_open = folders_open
+                            }))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                // The press on the button already closed it.
+                                if !this.folders_were_open {
+                                    this.folders_menu(window, cx);
+                                }
+                            })),
+                    )
                     .child(
                         icon_button("open-folder", "folder-outline", 23., 13., QUIET)
                             .tooltip(Tooltip::text("Open in file manager"))
@@ -1161,6 +1373,14 @@ impl Render for Sidebar {
                     .flex_1()
                     .min_h(px(90.))
                     .child(self.tree(cx))
+                    .when(empty_folder, |tree| {
+                        tree.child(
+                            label("This folder is empty.", 11., QUIET)
+                                .absolute()
+                                .pt(px(4.))
+                                .pl(px(13.)),
+                        )
+                    })
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(|this, event: &MouseDownEvent, window, cx| {

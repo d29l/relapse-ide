@@ -14,6 +14,9 @@ pub struct State {
     pub recents: Vec<PathBuf>,
     pub favourites: Vec<PathBuf>,
     pub open_folders: Vec<PathBuf>,
+    /// The folder in the sidebar. None is the scripts folder.
+    pub folder: Option<PathBuf>,
+    pub last_folders: Vec<PathBuf>,
     /// The accounts scripts run on. None until one is ticked or unticked.
     pub run_on: Option<Vec<String>>,
     pub window: (f32, f32),
@@ -44,6 +47,8 @@ impl Default for State {
             recents: Vec::new(),
             favourites: Vec::new(),
             open_folders: Vec::new(),
+            folder: None,
+            last_folders: Vec::new(),
             run_on: None,
             window: (1560., 1051.),
             maximized: false,

@@ -42,8 +42,8 @@ use smol::channel::Receiver;
 use crate::{
     shell::{
         Bigger, CloseTab, Execute, FindFile, GoToFunction, GoToLine, JumpHints, NewTab, NextTab,
-        NormalSize, OpenFile, OpenPalette, PreviousTab, ReopenTab, Save, Settings, Shell, Smaller,
-        ToggleSplit,
+        NormalSize, OpenFile, OpenFolder, OpenPalette, PreviousTab, ReopenTab, Save, Settings,
+        Shell, Smaller, ToggleSplit,
     },
     state::State,
 };
@@ -137,6 +137,7 @@ fn start(files: Vec<PathBuf>, more_files: Receiver<Vec<PathBuf>>, fs: Arc<dyn Fs
             KeyBinding::new("ctrl-t", NewTab, context),
             KeyBinding::new("ctrl-n", NewTab, context),
             KeyBinding::new("ctrl-o", OpenFile, context),
+            KeyBinding::new("ctrl-k ctrl-o", OpenFolder, context),
             KeyBinding::new("ctrl-w", CloseTab, context),
             KeyBinding::new("ctrl-shift-t", ReopenTab, context),
             KeyBinding::new("ctrl-tab", NextTab, context),

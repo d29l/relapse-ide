@@ -48,10 +48,10 @@ stop; start; sleep 2; drive key:f5 wait:700
 ok "it is still on, also after a restart"
 drive click:$open wait:400; shot reopened
 
-menu $alt 12
+menu $alt 18
 until_ 9 "the server of a running account" grep -qx "job=0da8e4ed-0000-4000-8000-000000000001" "$target"
 sleep 0.5; shot captured
-menu $main 28
+menu $main 45
 until_ 12 "relaunch into it" last_is "--profile Main --no-launch-ui -- roblox://placeId=42&gameInstanceId=0da8e4ed-0000-4000-8000-000000000001"
 until_ 5 "it runs" runs Main
 
@@ -61,13 +61,13 @@ runs Main && runs Other || fail "another one ended"
 pgrep -f "mock_relapse.py $sock Alt" && fail "its game is still there"
 ok "it left first, and only that one ended"
 
-sleep 0.5; menu $alt 12
+sleep 0.5; menu $alt 18
 drive type:Main key:enter wait:300; shot taken
 [ -d "$profiles/Alt" ] || fail "renamed to a taken name"
 drive key:ctrl+a type:Alto key:enter wait:500
 [ -d "$profiles/Alto" ] && [ ! -d "$profiles/Alt" ] || fail "rename"
 ok "rename, but not to a taken name"
-sleep 0.5; menu $alt 28; shot trash
+sleep 0.5; menu $alt 45; shot trash
 drive key:enter; until_ 5 "move to trash" test ! -d "$profiles/Alto"
 [ ! -d "$home/.local/share/relapse/profiles/Alto" ] && [ -d "$home/.local/share/Trash/files/Alto" ] || fail "not in the trash"
 sleep 0.5; add=789; drive click:1529,$add wait:200 type:Fresh key:enter

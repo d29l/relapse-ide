@@ -6,7 +6,7 @@ use gpui::{
     Point, PromptButton, PromptHandle, PromptLevel, PromptResponse, RenderablePromptHandle,
     SharedString, Subscription, Window, anchored, deferred, div, prelude::*, px,
 };
-use ui::ContextMenu;
+use ui::{ContextMenu, ListItemSpacing};
 
 use crate::look::*;
 
@@ -27,7 +27,9 @@ pub trait HasMenu: Sized + 'static {
         build: impl FnOnce(ContextMenu) -> ContextMenu + 'static,
     ) {
         let before = window.focused(cx);
-        let view = ContextMenu::build(window, cx, |menu, _, _| build(menu));
+        let view = ContextMenu::build(window, cx, |menu, _, _| {
+            build(menu.spacing(ListItemSpacing::Sparse))
+        });
         window.focus(&view.focus_handle(cx), cx);
         let closed = cx.subscribe_in(
             &view,

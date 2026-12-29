@@ -772,6 +772,7 @@ impl Shell {
                 self.other_pane(window, cx);
                 self.open(path.clone(), window, cx);
             }
+            SidebarEvent::Execute(path) => self.execute_file(path.clone(), cx),
             SidebarEvent::SaveAs {
                 buffer,
                 path,
@@ -1136,6 +1137,9 @@ impl Shell {
                 let focus = editor.focus_handle(cx);
                 Some(ui::ContextMenu::build(window, cx, |menu, _, _| {
                     menu.context(focus)
+                        .spacing(ui::ListItemSpacing::Sparse)
+                        .action("Execute", Box::new(Execute))
+                        .separator()
                         .action("Cut", Box::new(editing::Cut))
                         .action("Copy", Box::new(editing::Copy))
                         .action("Paste", Box::new(editing::Paste))
@@ -1144,8 +1148,6 @@ impl Shell {
                         .action("Comment out", Box::new(editing::ToggleComments::default()))
                         .action("Find", Box::new(search::buffer_search::Deploy::find()))
                         .action("Go to line", Box::new(GoToLine))
-                        .separator()
-                        .action("Execute", Box::new(Execute))
                 }))
             });
             if let Some(((row, column), scroll)) = place {
@@ -1304,6 +1306,7 @@ impl Shell {
         let Some(tab) = self.tab(id) else { return };
         let path = tab.path(cx);
         let me = cx.entity();
+        let execute = window.handler_for(&me, move |this, _, cx| this.execute_tab(id, cx));
         let close = window.handler_for(&me, move |this, window, cx| this.close(id, window, cx));
         let others = window.handler_for(&me, move |this, window, cx| {
             this.close_others(id, window, cx)
@@ -1314,7 +1317,9 @@ impl Shell {
         });
         let many = self.tabs.len() > 1;
         self.open_menu(event.position, window, cx, move |menu| {
-            menu.entry("Close", Some(Box::new(CloseTab)), close)
+            menu.entry("Execute", None, execute)
+                .separator()
+                .entry("Close", Some(Box::new(CloseTab)), close)
                 .when(many, |menu| {
                     menu.entry("Close other saved tabs", None, others)
                 })
@@ -1758,6 +1763,40 @@ impl Shell {
     }
 
     fn execute(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.active().map(Tab::id) {
+            self.execute_tab(id, cx);
+        }
+    }
+
+    fn execute_tab(&mut self, id: EntityId, cx: &mut Context<Self>) {
+        let Some(tab) = self.tab(id) else { return };
+        let buffer = tab.buffer.read(cx);
+        // What's on disk, unless there are unsaved edits: another program may have just changed it.
+        let on_disk = tab.path(cx).filter(|_| !buffer.is_dirty());
+        let (name, text) = (tab.name(cx), buffer.text());
+        self.send(name, on_disk, Some(text), cx);
+    }
+
+    /// A script from the list: its tab if it has one, as that may have unsaved edits.
+    fn execute_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let tab = self
+            .tabs
+            .iter()
+            .find(|tab| tab.path(cx).as_ref() == Some(&path));
+        match tab.map(Tab::id) {
+            Some(id) => self.execute_tab(id, cx),
+            None => self.send(file_name(&path), Some(path), None, cx),
+        }
+    }
+
+    /// Runs a file, or the text if there is no file or it can't be read.
+    fn send(
+        &mut self,
+        name: SharedString,
+        path: Option<PathBuf>,
+        text: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let (clients, missed) = self.accounts.read(cx).targets();
         if let Some(missed) = missed {
             self.say("warn", &missed, cx);
@@ -1765,19 +1804,21 @@ impl Shell {
         if clients.is_empty() {
             return;
         }
-        let Some(tab) = self.active() else { return };
-        let name = tab.name(cx).to_string();
-        let buffer = tab.buffer.read(cx);
-        // What's on disk, unless there are unsaved edits: another program may have just changed it.
-        let on_disk = tab.path(cx).filter(|_| !buffer.is_dirty());
-        let text = buffer.text();
         cx.spawn(async move |this, cx| {
-            let source = match on_disk {
-                Some(path) => smol::fs::read_to_string(path).await.unwrap_or(text),
-                None => text,
+            let read = match path {
+                Some(path) => Some(smol::fs::read_to_string(path).await),
+                None => None,
             };
-            this.update(cx, |this, _| this.link.execute(&clients, &name, &source))
-                .ok();
+            this.update(cx, |this, cx| match (read, text) {
+                (Some(Ok(source)), _) | (_, Some(source)) => {
+                    this.link.execute(&clients, &name, &source)
+                }
+                (Some(Err(error)), None) => {
+                    this.say("error", &format!("Can't read {name}: {error}"), cx)
+                }
+                (None, None) => {}
+            })
+            .ok();
         })
         .detach();
     }

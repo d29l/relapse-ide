@@ -24,6 +24,9 @@ use web_time::Instant;
 mod preview;
 
 const CONTEXT_MENU_MIN_WIDTH: Pixels = px(200.);
+/// Menus are measured in this instead of the UI font size, which is too small for them here.
+/// Their text is 0.875 of it.
+const CONTEXT_MENU_REM: Pixels = px(14.);
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum SubmenuOpenTrigger {
@@ -2352,7 +2355,6 @@ impl ContextMenuItem {
 impl Render for ContextMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme_settings = theme::theme_settings(cx);
-        let ui_font_size = theme_settings.ui_font_size(cx);
         let ui_font_family = theme_settings.ui_font(cx).family.clone();
         // Menus can be deferred from inside elements that override the text
         // style (e.g. the editor with a custom `buffer_line_height`), so always
@@ -2377,7 +2379,7 @@ impl Render for ContextMenu {
 
         let aside = self.documentation_aside.clone();
         let render_aside = |aside: DocumentationAside, cx: &mut Context<Self>| {
-            WithRemSize::new(ui_font_size)
+            WithRemSize::new(CONTEXT_MENU_REM)
                 .occlude()
                 .font_family(ui_font_family.clone())
                 .line_height(line_height)
@@ -2405,7 +2407,7 @@ impl Render for ContextMenu {
             .top_0()
             .left_0();
 
-            WithRemSize::new(ui_font_size)
+            WithRemSize::new(CONTEXT_MENU_REM)
                 .occlude()
                 .font_family(ui_font_family.clone())
                 .line_height(line_height)

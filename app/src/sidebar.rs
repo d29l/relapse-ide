@@ -33,6 +33,7 @@ const MOST_FOLDERS: usize = 6;
 pub enum SidebarEvent {
     Open(PathBuf),
     OpenAside(PathBuf),
+    Execute(PathBuf),
     /// A name was picked for a tab that has no file. The file exists now, and is empty.
     SaveAs {
         buffer: Entity<Buffer>,
@@ -860,6 +861,7 @@ impl Sidebar {
             }
         };
         let open_aside = act(|_, path, _, cx| cx.emit(SidebarEvent::OpenAside(path.to_path_buf())));
+        let execute = act(|_, path, _, cx| cx.emit(SidebarEvent::Execute(path.to_path_buf())));
         let favourite = act(|this, path, _, cx| this.toggle_favourite(path, cx));
         let new_file = act(|this, path, window, cx| {
             this.ask_name(Purpose::File(path.to_path_buf()), window, cx)
@@ -876,6 +878,7 @@ impl Sidebar {
         });
         let reveal = act(|_, path, _, cx| cx.reveal_path(path));
         let trash = act(|this, path, window, cx| this.trash(path.to_path_buf(), window, cx));
+        let script = !folder && is_script(&path);
         let known = self.favourites.contains(&path);
         let recent = self.recents.contains(&path);
         let ours = self.root(cx).is_some_and(|root| path.starts_with(root));
@@ -887,7 +890,11 @@ impl Sidebar {
                     new_folder,
                 )
             } else {
-                menu.entry("Open to the side", None, open_aside).entry(
+                menu.when(script, |menu| {
+                    menu.entry("Execute", None, execute).separator()
+                })
+                .entry("Open to the side", None, open_aside)
+                .entry(
                     if known {
                         "Remove from favourites"
                     } else {

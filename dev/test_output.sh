@@ -3,7 +3,7 @@ fail() { echo "FAIL $*"; shot failed; exit 1; }
 file=$lib/suggest.lua
 # Copies the list through its menu into the editor, without the times.
 listed() {
-  drive rclick:330,897 wait:300 click:350,925 wait:200 click:700,400 key:ctrl+a key:ctrl+v key:ctrl+s wait:400
+  drive rclick:330,897 wait:300 click:350,942 wait:200 click:700,400 key:ctrl+a key:ctrl+v key:ctrl+s wait:400
   local got; got=$(sed 's/^\[..:..\] //' "$file" | paste -sd ' ')
   [ "$got" = "$2" ] || fail "$1: $got"
   echo "ok   $1"
